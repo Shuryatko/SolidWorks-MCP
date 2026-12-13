@@ -41,3 +41,11 @@ Potentially exploitable findings should be handled privately under SECURITY.md; 
 ## Release gate
 
 Keep Issue #2 open. Do not authorize confidential models, public remote MCP, or application-control bypasses based on preliminary results. No runtime changes are included in this report.
+
+## Local artifact evidence (operator-reported)
+
+- Local source checkout clean on main at `f2ffaa0bbd15541288d6951beafba3f8fb6f9e11`; source and upstream remotes match the intended repositories. This is checkout evidence, not proof of the installed binary's build revision.
+- SHA-256 inventory captured for 41 published files. Keep the full manifest privately and compare against a separately reviewed clean build and verified package contents; hashes alone do not establish provenance.
+- Authenticode output: 32 of 37 EXE/DLL entries Valid (Microsoft signers), five NotSigned (two MCP SDK assemblies and three project-built binaries). No invalid signatures reported. Unsigned status alone does not establish maliciousness or authenticity.
+- Defender custom scan command returned without a displayed error; detection results and scan completion event still need verification.
+- Outbound firewall rule is persistent and bound to the intended executable (operator-reported); effective enforcement and runtime activity still need verification.
