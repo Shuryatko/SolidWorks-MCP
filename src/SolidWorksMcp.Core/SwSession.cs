@@ -278,7 +278,7 @@ public sealed class SwSession : IDisposable
     }
 
     private ISldWorks? TryGetRunning() =>
-        ConnectionDiagnostics.Running(_log, NativeMethods.CLSIDFromProgID, NativeMethods.GetActiveObject,
+        ComAttachment.Running<ISldWorks>(_log, NativeMethods.CLSIDFromProgID, NativeMethods.GetActiveObject,
             static value => value as ISldWorks);
 
     internal void LogStatusWithoutProcess() =>
