@@ -23,6 +23,10 @@
     <Compile Include="..\..\src\SolidWorksMcp.Core\SwException.cs" Link="Core\SwException.cs" />
     <Compile Include="..\..\src\SolidWorksMcp.Core\SwOptions.cs" Link="Core\SwOptions.cs" />
     <Compile Include="..\..\src\SolidWorksMcp.Core\Com\ComArgs.cs" Link="Core\Com\ComArgs.cs" />
+    <Compile Include="..\..\src\SolidWorksMcp.Core\Com\ComAttachment.cs" Link="Core\Com\ComAttachment.cs" />
+    <Compile Include="..\..\src\SolidWorksMcp.Server\Hosting\FileLogger.cs" Link="Hosting\FileLogger.cs" />
+    <Compile Include="..\..\src\SolidWorksMcp.Core\Com\ConnectionDiagnostics.cs" Link="Core\Com\ConnectionDiagnostics.cs" />
+    <Compile Include="..\..\src\SolidWorksMcp.Core\Com\WindowsContext.cs" Link="Core\Com\WindowsContext.cs" />
     <Compile Include="..\..\src\SolidWorksMcp.Core\Com\OleMessageFilter.cs" Link="Core\Com\OleMessageFilter.cs" />
     <Compile Include="..\..\src\SolidWorksMcp.Core\Com\OperationContext.cs" Link="Core\Com\OperationContext.cs" />
     <Compile Include="..\..\src\SolidWorksMcp.Core\Com\StaDispatcher.cs" Link="Core\Com\StaDispatcher.cs" />

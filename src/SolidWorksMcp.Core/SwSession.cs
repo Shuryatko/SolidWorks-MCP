@@ -215,25 +215,27 @@ public sealed class SwSession : IDisposable
         if (app is null)
         {
             var running = SolidWorksProcessIds();
-            if (running.Count > 0)
-                throw new SwException(ErrorCodes.NotConnected,
-                    $"SOLIDWORKS is running (pid {string.Join(", ", running)}) but can't be reached over COM: it may still be starting, " +
-                    "or it runs with different privileges than this server.",
-                    "Wait until SOLIDWORKS has finished starting and retry. If it was started 'as administrator' (or the MCP client was), " +
-                    "restart one of them so both run at the same level. A second SOLIDWORKS is never launched.");
-            // Auto-launch only on the very first attach of this process; after a disconnect only sw_connect may launch.
-            bool mayLaunch = launch || (Options.AutoLaunch && !_everAttached);
-            if (!mayLaunch)
-                throw new SwException(ErrorCodes.NotConnected, "SOLIDWORKS is not running.",
-                    "Ask the user to start SOLIDWORKS, or call sw_connect with launch=true (this starts it and takes a license seat).");
+            // Auto-launch only on first attach. A visible instance always rules out launch.
+            ComAttachment.CheckLaunch(running, launch || (Options.AutoLaunch && !_everAttached));
             app = Launch();
         }
 
         _app = app;
-        _pid = app.GetProcessID();
-        _revision = app.RevisionNumber();
+        var stage = "GetProcessID";
+        try
+        {
+            _pid = app.GetProcessID();
+            stage = "RevisionNumber";
+            _revision = app.RevisionNumber();
+        }
+        catch (Exception ex)
+        {
+            ConnectionDiagnostics.Debug(_log, () => $"stage={stage} exceptionHr={ConnectionDiagnostics.HResult(ex.HResult)}");
+            throw;
+        }
         try { Interlocked.Exchange(ref _mainHwnd, ((IFrame)(object)app.Frame()).GetHWndx64()); }
         catch { Interlocked.Exchange(ref _mainHwnd, 0); }
+        ConnectionDiagnostics.Debug(_log, () => $"stage=attached swPid={_pid}");
         _attached = true;
         _everAttached = true;
         _log.LogInformation("Attached to SOLIDWORKS {Revision} (pid {Pid})", _revision, _pid);
@@ -243,20 +245,22 @@ public sealed class SwSession : IDisposable
             using var p = Process.GetProcessById(_pid);
             Documents.Load(Options.DataDir, _pid, p.StartTime.ToUniversalTime(), app.Documents());
         }
-        catch (Exception ex) { _log.LogDebug(ex, "Document registry not restored"); }
+        catch (Exception ex) { ConnectionDiagnostics.Debug(_log, () => $"stage=registryRestore exceptionHr={ConnectionDiagnostics.HResult(ex.HResult)}"); }
         return app;
     }
 
     /// <summary>False only when the instance is gone (disconnect errors); "busy" rejections propagate to the caller.</summary>
-    private static bool IsAlive(ISldWorks app)
+    private bool IsAlive(ISldWorks app)
     {
         try
         {
             _ = app.RevisionNumber();
             return true;
         }
-        catch (Exception ex) when (ComArgs.IsDisconnect(ex))
+        catch (Exception ex)
         {
+            ConnectionDiagnostics.Debug(_log, () => $"stage=cachedRevision exceptionHr={ConnectionDiagnostics.HResult(ex.HResult)}");
+            if (!ComArgs.IsDisconnect(ex)) throw;
             return false;
         }
     }
@@ -273,12 +277,12 @@ public sealed class SwSession : IDisposable
         Entities.Clear();
     }
 
-    private static ISldWorks? TryGetRunning()
-    {
-        if (NativeMethods.CLSIDFromProgID("SldWorks.Application", out var clsid) != 0) return null;
-        int hr = NativeMethods.GetActiveObject(ref clsid, IntPtr.Zero, out var obj);
-        return hr == 0 ? obj as ISldWorks : null;
-    }
+    private ISldWorks? TryGetRunning() =>
+        ComAttachment.Running<ISldWorks>(_log, NativeMethods.CLSIDFromProgID, NativeMethods.GetActiveObject,
+            static value => value as ISldWorks);
+
+    internal void LogStatusWithoutProcess() =>
+        ConnectionDiagnostics.Debug(_log, () => $"stage=statusNoProcess {ConnectionDiagnostics.Context()}");
 
     private ISldWorks Launch()
     {
