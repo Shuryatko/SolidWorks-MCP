@@ -2,6 +2,8 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using SolidWorksMcp.Core;
+using SolidWorksMcp.Core.Files;
+using SolidWorksMcp.Core.Services;
 using SolidWorksMcp.Server.Hosting;
 using Xunit;
 
@@ -55,6 +57,49 @@ public class ContractTests
     [Fact]
     public void Server_instructions_fit_the_client_limit() =>
         Assert.InRange(Instructions.Text.Length, 500, 4096);
+
+    [Theory]
+    [InlineData("dialog_respond")]
+    [InlineData("vba_run")]
+    [InlineData("sim_static")]
+    [InlineData("sim_run")]
+    [InlineData("sim_delete")]
+    public void Unbounded_writers_are_disabled_even_with_all_toolsets(string tool)
+    {
+        Assert.False(Toolsets.IsEnabled(tool, null, readOnly: false));
+        Assert.True(Toolsets.IsEnabled("doc_save", null, readOnly: false));
+    }
+
+    [Fact]
+    public void Screenshot_destination_checks_the_png_after_inferring_its_extension()
+    {
+        var root = Directory.CreateTempSubdirectory("swmcp-screenshot-path-");
+        try
+        {
+            string output = Path.Combine(root.FullName, "output");
+            var policy = PathPolicy.FromOptions(new SwOptions
+            {
+                OutputDir = output,
+                DataDir = Path.Combine(root.FullName, "data"),
+            });
+            Directory.CreateDirectory(Path.Combine(output, "plate"));
+            string png = Path.Combine(output, "plate.png");
+
+            Assert.Equal(png, ViewService.CheckScreenshotDestination(policy, "plate", overwrite: false));
+            Assert.False(File.Exists(png));
+
+            File.WriteAllText(png, "existing output");
+            var conflict = Assert.Throws<SwException>(() =>
+                ViewService.CheckScreenshotDestination(policy, "plate", overwrite: false));
+            Assert.Equal(ErrorCodes.IoError, conflict.Code);
+            Assert.Contains("already exists", conflict.Message);
+            Assert.Equal("existing output", File.ReadAllText(png));
+            Assert.Equal(png, ViewService.CheckScreenshotDestination(policy, "plate", overwrite: true));
+            Assert.Equal("existing output", File.ReadAllText(png));
+            Assert.False(Directory.Exists(policy.DataDir));
+        }
+        finally { root.Delete(recursive: true); }
+    }
 
     /// <summary>The SolidWorks interface members Core actually uses (NoPIA embeds exactly those).</summary>
     private static IEnumerable<(Type Type, MethodInfo Member)> EmbeddedInteropMembers() =>

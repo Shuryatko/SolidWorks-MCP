@@ -38,10 +38,7 @@ public static class Instructions
         - A failed feature is rolled back automatically: change the input instead of repeating the call.
         - ENTITY_AMBIGUOUS / ENTITY_NOT_FOUND list candidates with pick points.
         - TIMEOUT: the operation may still complete. Check sw_status (recentOps) before retrying anything.
-        - DIALOG_BLOCKING: a SOLIDWORKS dialog needs an answer. Tell the user what it says (dialog_list) and ask;
-          use dialog_respond only for a dialog your own call caused.
+        - DIALOG_BLOCKING: use dialog_list and ask the user to answer in SOLIDWORKS.
         - USER_BUSY: the user is in a SOLIDWORKS command; ask them to finish it. NOT_OWNED: see rule 5.
-        vba_run (only when the user enabled it) is a last resort; inside VBA the API uses meters and radians
-        (helpers MM() and DEG()).
         """;
 }

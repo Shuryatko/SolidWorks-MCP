@@ -127,9 +127,8 @@ public sealed class HardwareService(SwSession session)
 
     private string LibraryPath(string? folder, HardwareSpec spec)
     {
-        string dir = string.IsNullOrWhiteSpace(folder) ? "hardware" : folder.Trim().Trim('"');
-        if (!Path.IsPathRooted(dir)) dir = Path.Combine(session.Paths.OutputDir, dir);
-        return Path.GetFullPath(Path.Combine(dir, spec.FileName));
+        string dir = session.Paths.ForDirectory(folder ?? "hardware");
+        return session.Paths.CheckWrite(Path.Combine(dir, spec.FileName), overwrite: true);
     }
 
     /// <summary>The library's part when it is there: made by this server, unchanged (else refused); null when missing.</summary>

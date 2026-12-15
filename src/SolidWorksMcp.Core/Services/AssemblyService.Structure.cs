@@ -57,6 +57,13 @@ public sealed partial class AssemblyService
             string? saved = null;
             if (kind == "form")
             {
+                string? path = null;
+                if (q.SaveTo is { } saveTo)
+                {
+                    string requested = ctx.Paths.ValidateWritePath(saveTo, "saveTo");
+                    path = ctx.Paths.ForWrite(requested.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) ? requested : requested + ".sldasm",
+                        false, out _, "saveTo");
+                }
                 int st = asm.InsertNewVirtualAssembly(out Component2 made);
                 var newSub = (object?)made as IComponent2
                              ?? throw new SwException(ErrorCodes.FeatureFailed, $"SOLIDWORKS made no subassembly (InsertNewVirtualAssembly status {st}).");
@@ -88,13 +95,11 @@ public sealed partial class AssemblyService
                 var missing = moved.Where(m => !inside.Contains(m, StringComparer.OrdinalIgnoreCase)).ToList();
                 if (missing.Count > 0) throw new SwException(ErrorCodes.VerifyFailed, $"Not in the subassembly afterwards: {string.Join(", ", missing)}.");
                 checks.Add($"{moved.Count} component(s) moved into {sub} ({tried[^1].Split(':')[0]})");
-                if (!string.IsNullOrWhiteSpace(q.SaveTo))
+                if (path is not null)
                 {
-                    string path = ctx.Paths.ForWrite(q.SaveTo!.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) ? q.SaveTo : q.SaveTo + ".sldasm",
-                        false, out _, "saveTo");
+                    ctx.Paths.CheckWrite(path, overwrite: false, "saveTo");
                     if (!newSub.SaveVirtualComponent(path) || !File.Exists(path))
                         throw new SwException(ErrorCodes.IoError, $"The subassembly was not saved to '{path}'.");
-                    ctx.Paths.RecordWritten(path);
                     saved = path;
                     sub = ((object?)asm.GetComponentByName(Path.GetFileNameWithoutExtension(path) + "-1") as IComponent2)?.Name2 ?? sub;
                     checks.Add($"saved as {Path.GetFileName(path)}");

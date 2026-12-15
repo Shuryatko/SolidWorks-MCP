@@ -193,7 +193,11 @@ public class M0LiveTests(LiveFixture fx) : LiveTest(fx)
             Assert.True(File.Exists(r.SavedTo!) && r.FileSizeBytes > 10000);
             var ex = await Assert.ThrowsAsync<SwException>(() => new DocumentService(S).SaveAsync(doc, "copy", file, false));
             Assert.Equal(ErrorCodes.IoError, ex.Code);
-            await new DocumentService(S).SaveAsync(doc, "copy", file, true); // our own file: overwrite allowed without a backup
+            byte[] original = await File.ReadAllBytesAsync(file);
+            var replacement = await new DocumentService(S).SaveAsync(doc, "copy", file, true);
+            Assert.NotNull(replacement.BackupPath);
+            try { Assert.Equal(original, await File.ReadAllBytesAsync(replacement.BackupPath)); }
+            finally { File.Delete(replacement.BackupPath); }
         }
         finally { File.Delete(file); }
     }

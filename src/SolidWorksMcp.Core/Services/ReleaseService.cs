@@ -62,6 +62,7 @@ public sealed class ReleaseService(SwSession session)
 
     public Task<ExportAllResult> ExportAllAsync(ExportAllRequest q, CancellationToken ct = default)
     {
+        if (q.Folder is not null) session.Paths.ForDirectory(q.Folder);
         var formats = new List<string>();
         foreach (var f in q.Formats is { Count: > 0 } ? q.Formats : DefaultFormats)
         {
@@ -98,9 +99,8 @@ public sealed class ReleaseService(SwSession session)
         string topPath = DocumentRegistry.SafePath(d);
         if (topPath.Length == 0)
             throw SwException.InvalidArgument($"'{ctx.Title(d)}' has not been saved.", "Save it first (doc_save {mode:'as'}), so its files can be found and named.");
-        // The folder: created through the path policy (allowed roots, no device names).
         string folderArg = q.Folder ?? $"{System.IO.Path.GetFileNameWithoutExtension(topPath)}_release";
-        string dir = System.IO.Path.GetDirectoryName(ctx.Paths.ForWrite(System.IO.Path.Combine(folderArg, "release.probe"), overwrite: true, out _, "folder"))!;
+        string dir = ctx.Paths.ForDirectory(folderArg);
 
         var skipped = new List<ReleaseSkip>();
         var models = new List<Model> { new(d, topPath, type == (int)swDocumentTypes_e.swDocPART) };

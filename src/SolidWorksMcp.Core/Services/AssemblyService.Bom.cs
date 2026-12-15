@@ -49,8 +49,12 @@ public sealed partial class AssemblyService
             "indented" or "tree" => "indented",
             _ => throw SwException.InvalidArgument($"Unknown levels '{q.Levels}'.", "Use top (default), parts (every part, flattened) or indented."),
         };
-        if (q.Path is { } p && !p.Trim().EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
-            throw SwException.InvalidArgument($"'path' must be a .csv file (got '{p}').", "Excel opens CSV files; e.g. path:\"bom.csv\".");
+        if (q.Path is { } p)
+        {
+            session.Paths.CheckWrite(p, q.Overwrite);
+            if (!p.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
+                throw SwException.InvalidArgument("'path' must be a .csv file.", "Excel opens CSV files; e.g. path:\"bom.csv\".");
+        }
         return session.RunAsync("asm_bom", ctx => Bom(ctx, levels, q), RunOptions.Read(q.Doc) with { Timeout = Long(180) }, ct);
     }
 
@@ -103,9 +107,11 @@ public sealed partial class AssemblyService
         if (q.Path is not null)
         {
             string csv = AssemblyBom.Csv(rows);
-            file = ctx.Paths.ForWrite(q.Path, q.Overwrite, out backup);
-            File.WriteAllText(file, csv, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true)); // the BOM mark makes Excel read UTF-8
-            ctx.Paths.RecordWritten(file);
+            file = ctx.Paths.CheckWrite(q.Path, q.Overwrite);
+            using var scratch = ctx.Paths.CreateScratch();
+            string staged = Path.Combine(scratch.Path, "bom.csv");
+            File.WriteAllText(staged, csv, new UTF8Encoding(encoderShouldEmitUTF8Identifier: true)); // the BOM mark makes Excel read UTF-8
+            backup = ctx.Paths.Publish(staged, file, q.Overwrite);
             int back = AssemblyBom.CsvRows(File.ReadAllText(file, Encoding.UTF8));
             if (back != rows.Count) throw new SwException(ErrorCodes.VerifyFailed, $"'{file}' reads {back} row(s), not {rows.Count}.");
             checks.Add($"CSV written and read back: {back} row(s) and the header");

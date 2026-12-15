@@ -115,12 +115,15 @@ public sealed class TopDownService(SwSession session)
             throw SwException.InvalidArgument("An in-context part needs depthMm > 0 (how far its first extrusion goes from the face).");
         if (!inContext && (q.DepthMm is not null || q.Reverse))
             throw SwException.InvalidArgument("depthMm and reverse need a face (the in-context extrusion).");
+        if (q.Folder is not null) session.Paths.ForDirectory(q.Folder);
         var (asm, path) = await session.RunAsync("asm_part_new", ctx =>
         {
             var d = (IModelDoc2)ctx.Assembly();
             string file = Path.Combine(Folder(ctx, q.Folder, DocumentRegistry.SafePath(d), "the assembly"), name + ".sldprt");
-            if (File.Exists(file)) throw new SwException(ErrorCodes.IoError, $"'{file}' already exists.", "Choose another name.");
-            return (ctx.DocEntry.Handle, ctx.Paths.ForWrite(file, false, out _));
+            string target = ctx.Paths.CheckWrite(file, overwrite: false);
+            if (ctx.App.GetOpenDocumentByName(target) is not null)
+                throw new SwException(ErrorCodes.IoError, "The destination is already open in SOLIDWORKS.");
+            return (ctx.DocEntry.Handle, target);
         }, RunOptions.Write(q.Doc), ct);
 
         if (inContext)
@@ -129,8 +132,17 @@ public sealed class TopDownService(SwSession session)
 
         var docs = new DocumentService(session);
         string part = (await docs.NewAsync("part", "mmgs", null, name, ct)).Document.Handle;
-        await docs.SaveAsync(part, "as", path, false, ct);
-        var ins = await new AssemblyService(session).InsertAsync(new AsmInsertRequest { Doc = asm, Path = path, OriginMm = [0, 0, 0], Fixed = true }, ct);
+        AsmInsertResult ins;
+        try
+        {
+            await docs.SaveAsync(part, "as", path, false, ct);
+            ins = await new AssemblyService(session).InsertAsync(new AsmInsertRequest { Doc = asm, Path = path, OriginMm = [0, 0, 0], Fixed = true }, ct);
+        }
+        catch (SwException ex)
+        {
+            throw new SwException(ex.Code, ex.Message,
+                $"The new part ({part}) may still be open or saved. Check doc_list and asm_component_list before retrying.", ex);
+        }
         return new AsmPartNewResult
         {
             Doc = ins.Doc, Component = ins.Component.Name, Path = path, PartDoc = part,
@@ -143,94 +155,129 @@ public sealed class TopDownService(SwSession session)
         var asm = ctx.Assembly();
         var d = (IModelDoc2)asm;
         BodyKit.NoOpenSketch(d);
+        if (!ctx.App.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swSaveNewComponentsToExternalFile))
+            throw new SwException(ErrorCodes.NotSupported, "In-context creation requires the SOLIDWORKS option 'Save new components to external files'.");
         var face = (IFace2)EntityResolver.Resolve(ctx, d, q.Face, "face", EntityKind.Face).Obj;
         var g = Topology.Describe(face);
         if (g.Surface != "plane") throw SwException.InvalidArgument($"The face is a {g.Surface}; an in-context part starts on a flat face.");
         double area = face.GetArea(), depth = Units.M(q.DepthMm!.Value);
         int before = asm.GetComponentCount(true);
+        var existingNames = asm.Components(true).Select(c => c.Name2).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (ctx.App.GetOpenDocumentByName(path) is not null)
+            throw new SwException(ErrorCodes.IoError, "The destination is already open in SOLIDWORKS.");
+        ctx.Paths.ForWrite(path, overwrite: false, out _);
         using var prefs = ctx.SystemPrefs();
         prefs.Toggle(SystemPrefIds.ShowErrorsEveryRebuild, false);
         d.ClearSelection2(true);
-        int status = asm.InsertNewPart2(path, face);
-        if (status != (int)swInsertNewPartErrorCode_e.swInsertNewPartError_NoError)
-            throw new SwException(ErrorCodes.FeatureFailed, $"SOLIDWORKS made no new part ({NewPartError(status)}).");
         IComponent2? comp = null;
         var checks = new List<string>();
-        string? problem = null;
         try
         {
-            comp = asm.GetEditTargetComponent()
-                   ?? throw new SwException(ErrorCodes.FeatureFailed, "The new part isn't being edited in the assembly.");
-            var sm = d.SketchManager;
-            if (sm.ActiveSketch is null)
+            int status = asm.InsertNewPart2(path, face);
+            if (status != (int)swInsertNewPartErrorCode_e.swInsertNewPartError_NoError)
+                throw new SwException(ErrorCodes.FeatureFailed, $"SOLIDWORKS could not insert the part ({NewPartError(status)}).");
+            IModelDoc2 part;
+            try
             {
-                d.ClearSelection2(true);
-                ((IEntity)face).Select4(false, null);
-                sm.InsertSketch(true);
+                var edit = asm.GetEditTargetComponent();
+                if (edit is null || existingNames.Contains(edit.Name2) || asm.GetComponentCount(true) != before + 1)
+                    throw new SwException(ErrorCodes.VerifyFailed, "The new assembly component could not be identified.");
+                comp = edit;
+                part = (object?)comp.GetModelDoc2() as IModelDoc2
+                       ?? throw new SwException(ErrorCodes.VerifyFailed, "The new part document could not be identified.");
+                CheckInsertedPartPath(ctx, part, path);
+                ExtrudeFromFace(d, face, depth, q.Reverse, checks);
             }
-            var sketch = sm.ActiveSketch as ISketch ?? throw new SwException(ErrorCodes.SketchState, "No sketch opened on the face.");
-            // Every edge of every loop, selected: with the face selected, SketchUseEdge3(chain, innerLoops) converts the
-            // outer loop only (innerLoops false) or the inner loops only (true) (VERIFIED).
-            d.ClearSelection2(true);
-            var edges = face.Edges();
-            foreach (var edge in edges) ((IEntity)edge).Select4(true, null);
-            bool converted = sm.SketchUseEdge3(false, false);
-            d.ClearSelection2(true);
-            int segments = ComArgs.Objects<ISketchSegment>((object?)sketch.GetSketchSegments()).Count;
-            if (!converted || segments == 0) throw new SwException(ErrorCodes.FeatureFailed, "Converting the face's outline made no sketch segments.");
-            checks.Add($"the face's outline converted: {segments} segment(s)");
-            var feat = (object?)d.FeatureManager.FeatureExtrusion3(true, false, q.Reverse, (int)swEndConditions_e.swEndCondBlind, 0, depth, 0,
-                false, false, false, false, 0, 0, false, false, false, false, true, true, true, (int)swStartConditions_e.swStartSketchPlane, 0, false);
-            if (feat is null)
+            finally
             {
-                if (sm.ActiveSketch is not null) sm.InsertSketch(true);
+                if (d.SketchManager.ActiveSketch is not null) d.SketchManager.InsertSketch(true);
+                asm.EditAssembly();
                 d.ClearSelection2(true);
-                ((IFeature)sketch).Select2(false, 0);
-                feat = (object?)d.FeatureManager.FeatureExtrusion3(true, false, q.Reverse, (int)swEndConditions_e.swEndCondBlind, 0, depth, 0,
-                    false, false, false, false, 0, 0, false, false, false, false, true, true, true, (int)swStartConditions_e.swStartSketchPlane, 0, false);
             }
-            if (feat is null) problem = "SOLIDWORKS made no extrusion of the outline.";
-        }
-        catch (SwException ex) { problem = ex.Message; }
-        finally
-        {
-            if (d.SketchManager.ActiveSketch is not null) d.SketchManager.InsertSketch(true);
-            asm.EditAssembly();
-            d.ClearSelection2(true);
-        }
-        d.EditRebuild3();
-        var part = comp is null ? null : (object?)comp.GetModelDoc2() as IModelDoc2;
-        double volume = 0;
-        if (part is IPartDoc pd)
-            foreach (var b in pd.Bodies(swBodyType_e.swSolidBody, visibleOnly: false))
-                volume += ComArgs.Doubles((object?)b.GetMassProperties(0)) is { Length: > 3 } mp ? mp[3] : 0;
-        double want = area * depth;
-        if (problem is null && Math.Abs(volume - want) > Rel * want)
-            problem = $"the new part is {Math.Round(Units.Mm3(volume), 3)} mm³, not the face's area × depth = {Math.Round(Units.Mm3(want), 3)} mm³";
-        if (problem is not null)
-        {
-            string removed = comp is null ? "" : AssemblyService.RemoveComponent(d, asm, comp, before);
-            throw new SwException(ErrorCodes.FeatureFailed, $"asm_part_new: {problem} {removed}",
-                "The face must be flat; a face of a lightweight component needs resolving first.");
-        }
-        checks.Add($"volume {Math.Round(Units.Mm3(volume), 3)} mm³ = the face's {Math.Round(Units.Mm2(area), 3)} mm² × {q.DepthMm} mm");
-        var refs = ExternalReferences(part!);
-        if (refs.Count == 0) ctx.Warn("The new part lists no external references; it may not follow the face.");
-        else checks.Add($"{refs.Count} in-context reference(s) to the assembly: it follows the face");
-        if (UnitSystem(part!) != UnitSystem(d)) SetUnitSystem(part!, UnitSystem(d));
-        int e = 0, w = 0;
-        if (!part!.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref e, ref w) || !File.Exists(path))
-            ctx.Warn($"The new part could not be saved to '{path}' (error {e}); it is saved with the assembly.");
-        else
-        {
-            ctx.Paths.RecordWritten(path);
+
+            d.EditRebuild3();
+            double volume = ((IPartDoc)part).Bodies(swBodyType_e.swSolidBody, visibleOnly: false)
+                .Sum(b => ComArgs.Doubles((object?)b.GetMassProperties(0)) is { Length: > 3 } mp ? mp[3] : 0);
+            double want = area * depth;
+            if (Math.Abs(volume - want) > Rel * want)
+                throw new SwException(ErrorCodes.VerifyFailed,
+                    $"The new part is {Math.Round(Units.Mm3(volume), 3)} mm³, expected {Math.Round(Units.Mm3(want), 3)} mm³.");
+            checks.Add($"volume {Math.Round(Units.Mm3(volume), 3)} mm³ = the face's {Math.Round(Units.Mm2(area), 3)} mm² × {q.DepthMm} mm");
+            var refs = ExternalReferences(part);
+            if (refs.Count == 0) ctx.Warn("The new part lists no external references; it may not follow the face.");
+            else checks.Add($"{refs.Count} in-context reference(s) to the assembly: it follows the face");
+            string actual = CheckInsertedPartPath(ctx, part, path);
+            ctx.Paths.WriteExisting(actual, () =>
+            {
+                if (UnitSystem(part) != UnitSystem(d)) SetUnitSystem(part, UnitSystem(d));
+                int e = 0, w = 0;
+                if (!part.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref e, ref w) || e != 0)
+                    throw new SwException(ErrorCodes.IoError, $"The new part could not be saved (error {e}).");
+            });
             checks.Add($"saved to '{path}'");
+            return new AsmPartNewResult
+            {
+                Doc = ctx.Title(d), Component = comp.Name2, Path = path, InContext = true, VolumeMm3 = Math.Round(Units.Mm3(volume), 3),
+                ExternalReferences = refs, Checks = checks,
+            };
         }
-        return new AsmPartNewResult
+        catch (Exception ex) when (ex is SwException or IOException or UnauthorizedAccessException ||
+                                   ex is COMException com && !ComArgs.IsDisconnect(com))
         {
-            Doc = ctx.Title(d), Component = comp!.Name2, Path = path, InContext = true, VolumeMm3 = Math.Round(Units.Mm3(volume), 3),
-            ExternalReferences = refs, Checks = checks,
-        };
+            string rollback = "The assembly state could not be confirmed.";
+            try
+            {
+                if (comp is not null && asm.GetEditTargetComponent() is null)
+                    rollback = AssemblyService.RemoveComponent(d, asm, comp, before);
+                else if (asm.GetComponentCount(true) == before)
+                    rollback = "The top-level component count did not change.";
+            }
+            catch (COMException) { /* Report the unconfirmed state. */ }
+            string message = ex is SwException sw ? sw.Message : "In-context creation failed.";
+            throw new SwException(ex is SwException known ? known.Code : ErrorCodes.FeatureFailed, $"{message} {rollback}",
+                "Any file SOLIDWORKS created was retained. Check the assembly and destination before retrying.", ex);
+        }
+    }
+
+    private static string CheckInsertedPartPath(SwContext ctx, IModelDoc2 part, string path)
+    {
+        string actual = DocumentRegistry.SafePath(part);
+        if (part is not IPartDoc || !string.Equals(path, actual, StringComparison.OrdinalIgnoreCase) || !File.Exists(path))
+            throw new SwException(ErrorCodes.VerifyFailed, "SOLIDWORKS did not create an external part at the authorized destination.");
+        return ctx.Paths.CheckWrite(actual, overwrite: true);
+    }
+
+    private static void ExtrudeFromFace(IModelDoc2 d, IFace2 face, double depth, bool reverse, List<string> checks)
+    {
+        var sm = d.SketchManager;
+        if (sm.ActiveSketch is null)
+        {
+            d.ClearSelection2(true);
+            ((IEntity)face).Select4(false, null);
+            sm.InsertSketch(true);
+        }
+        var sketch = sm.ActiveSketch as ISketch ?? throw new SwException(ErrorCodes.SketchState, "No sketch opened on the face.");
+        // Every edge of every loop, selected: with the face selected, SketchUseEdge3(chain, innerLoops) converts the
+        // outer loop only (innerLoops false) or the inner loops only (true) (VERIFIED).
+        d.ClearSelection2(true);
+        var edges = face.Edges();
+        foreach (var edge in edges) ((IEntity)edge).Select4(true, null);
+        bool converted = sm.SketchUseEdge3(false, false);
+        d.ClearSelection2(true);
+        int segments = ComArgs.Objects<ISketchSegment>((object?)sketch.GetSketchSegments()).Count;
+        if (!converted || segments == 0) throw new SwException(ErrorCodes.FeatureFailed, "Converting the face's outline made no sketch segments.");
+        checks.Add($"the face's outline converted: {segments} segment(s)");
+        var feat = (object?)d.FeatureManager.FeatureExtrusion3(true, false, reverse, (int)swEndConditions_e.swEndCondBlind, 0, depth, 0,
+            false, false, false, false, 0, 0, false, false, false, false, true, true, true, (int)swStartConditions_e.swStartSketchPlane, 0, false);
+        if (feat is null)
+        {
+            if (sm.ActiveSketch is not null) sm.InsertSketch(true);
+            d.ClearSelection2(true);
+            ((IFeature)sketch).Select2(false, 0);
+            feat = (object?)d.FeatureManager.FeatureExtrusion3(true, false, reverse, (int)swEndConditions_e.swEndCondBlind, 0, depth, 0,
+                false, false, false, false, 0, 0, false, false, false, false, true, true, true, (int)swStartConditions_e.swStartSketchPlane, 0, false);
+        }
+        if (feat is null) throw new SwException(ErrorCodes.FeatureFailed, "SOLIDWORKS made no extrusion of the outline.");
     }
 
     private static string NewPartError(int status) => status switch
@@ -286,16 +333,14 @@ public sealed class TopDownService(SwSession session)
             var files = (q.Names ?? names).Select(n => Path.Combine(folder, Safe(prefix + n.Trim()).Replace('[', '_').Replace("]", "") + ".sldprt")).ToList();
             if (files.Distinct(StringComparer.OrdinalIgnoreCase).Count() != files.Count)
                 throw SwException.InvalidArgument("Two bodies have the same name, so their files would too.", "Rename a body or save them one by one with a prefix.");
-            foreach (var f in files)
-                if (File.Exists(f)) throw new SwException(ErrorCodes.IoError, $"'{f}' already exists.", "Use another prefix or folder.");
+            files = ctx.Paths.CheckBatch(files, overwrite: false).ToList();
             string? asmPath = null;
-            if (!string.IsNullOrWhiteSpace(q.Assembly))
+            if (q.Assembly is { } requested)
             {
-                string a = q.Assembly.Trim().Trim('"');
-                if (!a.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)) a += ".sldasm";
-                asmPath = Path.IsPathRooted(a) ? Path.GetFullPath(a) : Path.Combine(folder, a);
-                if (File.Exists(asmPath)) throw new SwException(ErrorCodes.IoError, $"'{asmPath}' already exists.");
-                ctx.Paths.ForWrite(asmPath, false, out _);
+                if (string.IsNullOrWhiteSpace(requested)) throw SwException.InvalidArgument("'assembly' is empty.");
+                string a = ctx.Paths.ValidateWritePath(Path.Combine(folder, requested), "assembly");
+                asmPath = ctx.Paths.ForWrite(a.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) ? a : a + ".sldasm",
+                    false, out _, "assembly");
             }
             foreach (var f in files) ctx.Paths.ForWrite(f, false, out _);
             var volumes = bodies.Select(b => ComArgs.Doubles((object?)b.GetMassProperties(0)) is { Length: > 3 } mp ? mp[3] : 0).ToList();
@@ -323,7 +368,6 @@ public sealed class TopDownService(SwSession session)
                     double v = FileVolume(ctx, files[i], swDocumentTypes_e.swDocPART, out _);
                     if (Math.Abs(v - volumes[i]) > Rel * volumes[i] + 1e-12)
                         throw new SwException(ErrorCodes.VerifyFailed, $"'{Path.GetFileName(files[i])}' is {Math.Round(Units.Mm3(v), 3)} mm³, its body {Math.Round(Units.Mm3(volumes[i]), 3)} mm³.");
-                    ctx.Paths.RecordWritten(files[i]);
                     saved.Add(new SavedBody { Body = names[i], Path = files[i], VolumeMm3 = Math.Round(Units.Mm3(v), 3) });
                 }
                 checks.Add($"{files.Count} part file(s), each with its body's volume");
@@ -333,7 +377,6 @@ public sealed class TopDownService(SwSession session)
                     double v = FileVolume(ctx, asmPath, swDocumentTypes_e.swDocASSEMBLY, out int comps);
                     if (comps != files.Count || Math.Abs(v - volumes.Sum()) > Rel * volumes.Sum())
                         throw new SwException(ErrorCodes.VerifyFailed, $"The assembly has {comps} component(s) and {Math.Round(Units.Mm3(v), 3)} mm³, not {files.Count} and {Math.Round(Units.Mm3(volumes.Sum()), 3)}.");
-                    ctx.Paths.RecordWritten(asmPath);
                     checks.Add($"assembly of the {comps} parts, {Math.Round(Units.Mm3(v), 3)} mm³ in all");
                 }
             }
@@ -427,11 +470,13 @@ public sealed class TopDownService(SwSession session)
         BodyKit.NoOpenSketch(d);
         string own = DocumentRegistry.SafePath(d);
         if (own.Length == 0 && !q.BreakLink) throw SwException.InvalidArgument("Save the part first (doc_save): the mirrored part refers to its file.", "Or pass breakLink:true.");
-        string target = q.NewPath is { Length: > 0 } np
-            ? ctx.Paths.ForWrite(np.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase) ? np : np + ".sldprt", false, out _)
+        string target = q.NewPath is { } np
+            ? ctx.Paths.ValidateWritePath(np, "newPath")
             : own.Length > 0
-                ? ctx.Paths.ForWrite(Path.Combine(Path.GetDirectoryName(own)!, Path.GetFileNameWithoutExtension(own) + "_mirror.sldprt"), false, out _)
+                ? Path.Combine(Path.GetDirectoryName(own)!, Path.GetFileNameWithoutExtension(own) + "_mirror.sldprt")
                 : throw SwException.InvalidArgument("'newPath' is required for an unsaved part.");
+        target = ctx.Paths.ForWrite(target.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase) ? target : target + ".sldprt",
+            false, out _, "newPath");
         var plane = EntityResolver.Resolve(ctx, d, q.Plane, "plane", EntityKind.Plane, EntityKind.Face);
         var (point, normal) = PlaneOf(plane.Obj);
         var (v0, n0) = Volume(part);
@@ -463,7 +508,6 @@ public sealed class TopDownService(SwSession session)
             int e = 0, w = 0;
             if (!mirrored.Extension.SaveAs3(target, (int)swSaveAsVersion_e.swSaveAsCurrentVersion, (int)swSaveAsOptions_e.swSaveAsOptions_Silent, null, null, ref e, ref w) || !File.Exists(target))
                 throw new SwException(ErrorCodes.IoError, $"The mirrored part could not be saved to '{target}' (error {e}).");
-            ctx.Paths.RecordWritten(target);
             checks.Add($"saved to '{target}'");
             var entry = ctx.Documents.Track(mirrored);
             return new PartDeriveResult
@@ -523,9 +567,16 @@ public sealed class TopDownService(SwSession session)
         try
         {
             if (UnitSystem(d) == units) return;
-            SetUnitSystem(d, units);
-            int e = 0, w = 0;
-            if (!d.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref e, ref w)) ctx.Warn($"'{Path.GetFileName(path)}' kept its template's units (save error {e}).");
+            string actual = DocumentRegistry.SafePath(d);
+            if (!string.Equals(actual, path, StringComparison.OrdinalIgnoreCase))
+                throw new SwException(ErrorCodes.VerifyFailed, "The generated document has an unexpected save destination.");
+            ctx.Paths.WriteExisting(actual, () =>
+            {
+                SetUnitSystem(d, units);
+                int e = 0, w = 0;
+                if (!d.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref e, ref w) || e != 0)
+                    throw new SwException(ErrorCodes.IoError, $"Could not save the generated document's units (save error {e}).");
+            });
         }
         finally
         {
@@ -570,14 +621,10 @@ public sealed class TopDownService(SwSession session)
     private static string Folder(SwContext ctx, string? folder, string ownPath, string what)
     {
         string dir;
-        if (!string.IsNullOrWhiteSpace(folder))
-        {
-            string f = folder.Trim().Trim('"');
-            dir = Path.GetFullPath(Path.IsPathRooted(f) ? f : Path.Combine(ctx.Paths.OutputDir, f));
-        }
+        if (folder is not null) dir = folder;
         else if (ownPath.Length > 0) dir = Path.GetDirectoryName(ownPath)!;
         else throw SwException.InvalidArgument($"Save {what} first (doc_save), or pass 'folder'.");
-        return dir;
+        return ctx.Paths.ForDirectory(dir);
     }
 
     private static string FileName(string? name, string arg)

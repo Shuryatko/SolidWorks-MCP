@@ -701,10 +701,7 @@ public sealed partial class SheetMetalService(SwSession session)
 
     public Task<FlatExportResult> ExportFlatAsync(string? doc, string? path, bool bendLines, bool overwrite, CancellationToken ct = default)
     {
-        string p = path?.Trim().Trim('"') ?? "";
-        if (p.Length == 0) throw SwException.InvalidArgument("'path' is empty.", "E.g. path:'bracket_flat.dxf' (relative paths go under the output folder).");
-        if (System.IO.Path.GetFileName(p) is not { Length: > 0 } name || name.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0)
-            throw SwException.InvalidArgument($"'path' must name a file ('{p}').");
+        string p = session.Paths.ValidateWritePath(path ?? "");
         string ext = System.IO.Path.GetExtension(p).ToLowerInvariant();
         if (ext.Length == 0)
         {
@@ -713,6 +710,7 @@ public sealed partial class SheetMetalService(SwSession session)
         }
         if (ext is not (".dxf" or ".dwg")) throw SwException.InvalidArgument($"'{ext}' is not .dxf or .dwg.", "The flat pattern exports as DXF or DWG.");
         string file = p, format = ext[1..];
+        session.Paths.CheckWrite(file, overwrite);
         var timeout = TimeSpan.FromSeconds(Math.Max(180, session.Options.DefaultTimeout.TotalSeconds));
         return session.RunAsync("sheetmetal_export_flat", ctx => ExportFlat(ctx, file, format, bendLines, overwrite), RunOptions.Read(doc) with { Timeout = timeout }, ct);
     }
@@ -734,80 +732,60 @@ public sealed partial class SheetMetalService(SwSession session)
             throw new SwException(ErrorCodes.Dirty, $"'{ctx.Title(d)}' has never been saved; the flat-pattern export needs the part's file.",
                 "Save it first: doc_save {mode:'as', path:'name.sldprt'}, then retry.");
         if (d.GetSaveFlag()) ctx.Warn($"'{ctx.Title(d)}' has unsaved changes; the DXF/DWG was checked against the model as it is now.");
+        string full = ctx.Paths.CheckWrite(file, overwrite);
         ctx.CheckUserCommand();
         var sheet = ReadSheet(SheetMetalFeature(d));
         var flatSize = FlatSizeNow(d, sheet);
-        string full = ctx.Paths.ForWrite(file, overwrite, out string? backup);
-        string? previous = ExportService.ActualFile(full);
-        string? aside = previous is null ? null : MoveAside(previous);
+        using var scratch = ctx.Paths.CreateScratch();
+        string staged = System.IO.Path.Combine(scratch.Path, System.IO.Path.GetFileName(full));
         var content = new List<string> { "flat-pattern geometry" };
         if (bendLines) content.Add("bend lines");
         int options = 1 | (bendLines ? 4 : 0); // 1 = flat-pattern geometry, 4 = bend lines (VERIFIED)
         var start = DateTime.UtcNow;
-        string? written = null;
-        bool keep = false;
-        try
+        bool ok = false;
+        // VERIFIED call shape; the "no alignment / no views" VARIANTs are tried as VT_DISPATCH null, then VT_EMPTY.
+        foreach (var none in new[] { ComArgs.Nothing, ComArgs.Empty })
         {
-            bool ok = false;
-            // VERIFIED call shape; the "no alignment / no views" VARIANTs are tried as VT_DISPATCH null, then VT_EMPTY.
-            foreach (var none in new[] { ComArgs.Nothing, ComArgs.Empty })
-            {
-                ok = part.ExportToDWG2(full, modelPath, (int)swExportToDWG_e.swExportToDWG_ExportSheetMetal, true, none, false, false, options, none);
-                if (ok || ExportService.ActualFile(full) is not null) break;
-            }
-            written = WaitForFile(full);
-            if (!ok && written is null)
-                throw new SwException(ErrorCodes.IoError, $"SOLIDWORKS could not export the flat pattern to '{full}'.",
-                    "Check that the part flattens (sheetmetal_flatten flat:true shows errors) and that the folder is writable.");
-            if (written is null) throw new SwException(ErrorCodes.VerifyFailed, $"SOLIDWORKS reported success but did not write '{System.IO.Path.GetFileName(full)}'.");
-            var fi = new FileInfo(written);
-            var problems = new List<string>();
-            if (fi.Length == 0) problems.Add("the file is empty");
-            if (fi.LastWriteTimeUtc < start.AddSeconds(-2)) problems.Add($"its time stamp ({fi.LastWriteTimeUtc:u}) is older than this call");
-            var details = problems.Count > 0 ? new ExportDetails() : ExportFileCheck.Inspect(format, written, new ExportFileCheck.Expect(), problems);
-            DxfSummary? dxf = null;
-            var checks = new List<string> { $"new file written by this call ({fi.Length} bytes)" };
-            if (problems.Count == 0 && format == "dxf" && details.Header == "DXF")
-            {
-                dxf = DxfReader.ParseFile(written);
-                if (dxf.Entities.Count == 0) problems.Add("the DXF has no entities");
-                else checks.AddRange(DxfChecks(ctx, dxf, flatSize, bendLines));
-            }
-            if (problems.Count > 0)
-                throw new SwException(ErrorCodes.VerifyFailed,
-                    $"The exported '{System.IO.Path.GetFileName(written)}' failed verification: {string.Join("; ", problems)}. " +
-                    $"It was removed{(aside is null ? "" : " and the previous file put back")}.", "Check the flat pattern with sheetmetal_flatten.");
-            details.Checks = [.. checks, .. details.Checks ?? []];
-            ctx.Paths.RecordWritten(written);
-            keep = true;
-            return new FlatExportResult
-            {
-                Doc = ctx.Title(d),
-                Path = written,
-                Format = format,
-                SizeBytes = fi.Length,
-                Content = content,
-                Details = details,
-                Dxf = dxf,
-                FlatSizeMm = flatSize,
-                Replaced = previous is not null ? true : null,
-                BackupPath = backup,
-            };
+            ok = part.ExportToDWG2(staged, modelPath, (int)swExportToDWG_e.swExportToDWG_ExportSheetMetal, true, none, false, false, options, none);
+            if (ok || ExportService.ActualFile(staged) is not null) break;
         }
-        finally
+        string? written = ExportService.WaitForFile(staged);
+        if (!ok && written is null)
+            throw new SwException(ErrorCodes.IoError, $"SOLIDWORKS could not export the flat pattern to '{full}'.",
+                "Check that the part flattens (sheetmetal_flatten flat:true shows errors) and that the folder is writable.");
+        if (written is null) throw new SwException(ErrorCodes.VerifyFailed, $"SOLIDWORKS reported success but did not write '{System.IO.Path.GetFileName(full)}'.");
+        var fi = new FileInfo(written);
+        var problems = new List<string>();
+        if (fi.Length == 0) problems.Add("the file is empty");
+        if (fi.LastWriteTimeUtc < start.AddSeconds(-2)) problems.Add($"its time stamp ({fi.LastWriteTimeUtc:u}) is older than this call");
+        var details = problems.Count > 0 ? new ExportDetails() : ExportFileCheck.Inspect(format, written, new ExportFileCheck.Expect(), problems);
+        DxfSummary? dxf = null;
+        var checks = new List<string> { $"new file written by this call ({fi.Length} bytes)" };
+        if (problems.Count == 0 && format == "dxf" && details.Header == "DXF")
         {
-            if (keep)
-            {
-                if (aside is not null) TryDelete(aside);
-            }
-            else
-            {
-                var mine = written ?? ExportService.ActualFile(full);
-                if (mine is not null) TryDelete(mine);
-                if (aside is not null && previous is not null && !TryMove(aside, previous))
-                    ctx.Warn($"The previous file could not be put back; it is at '{aside}'.");
-            }
+            dxf = DxfReader.ParseFile(written);
+            if (dxf.Entities.Count == 0) problems.Add("the DXF has no entities");
+            else checks.AddRange(DxfChecks(ctx, dxf, flatSize, bendLines));
         }
+        if (problems.Count > 0)
+            throw new SwException(ErrorCodes.VerifyFailed,
+                $"The exported '{System.IO.Path.GetFileName(written)}' failed verification: {string.Join("; ", problems)}.", "Check the flat pattern with sheetmetal_flatten.");
+        details.Checks = [.. checks, .. details.Checks ?? []];
+        bool replaced = File.Exists(full);
+        string? backup = ctx.Paths.Publish(written, full, overwrite);
+        return new FlatExportResult
+        {
+            Doc = ctx.Title(d),
+            Path = full,
+            Format = format,
+            SizeBytes = fi.Length,
+            Content = content,
+            Details = details,
+            Dxf = dxf,
+            FlatSizeMm = flatSize,
+            Replaced = replaced ? true : null,
+            BackupPath = backup,
+        };
     }
 
     /// <summary>Tier B of the DXF: its geometry's extents against the flat blank (when known), and its bend lines (on a BEND layer, or dashed).</summary>
@@ -848,61 +826,6 @@ public sealed partial class SheetMetalService(SwSession session)
         var ext = new[] { box[3] - box[0], box[4] - box[1], box[5] - box[2] }.OrderByDescending(x => x).ToArray();
         if (!isFlat && !(sheet is not null && Math.Abs(ext[2] - Units.M(sheet.ThicknessMm)) <= BodyKit.PosTol)) return null;
         return [Units.Mm(ext[0]), Units.Mm(ext[1])];
-    }
-
-    private static string? WaitForFile(string full)
-    {
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
-        long last = -1;
-        while (true)
-        {
-            string? f = ExportService.ActualFile(full);
-            long len = -1;
-            if (f is not null)
-            {
-                try { len = new FileInfo(f).Length; }
-                catch (IOException) { /* still being written */ }
-            }
-            if (f is not null && len > 0 && len == last) return f;
-            if (DateTime.UtcNow >= deadline) return f;
-            last = len;
-            Thread.Sleep(len > 0 ? 50 : 100);
-        }
-    }
-
-    private static string MoveAside(string existing)
-    {
-        if ((File.GetAttributes(existing) & FileAttributes.ReadOnly) != 0)
-            throw new SwException(ErrorCodes.IoError, $"'{existing}' is read-only, so it isn't replaced.", "Choose another file name.");
-        string aside = existing + "." + Guid.NewGuid().ToString("N")[..8] + ".swmcp-old";
-        try
-        {
-            File.Move(existing, aside);
-            return aside;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new SwException(ErrorCodes.IoError, $"'{existing}' can't be replaced: {ex.Message}", "It may be open in another program; close it or choose another name.");
-        }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try { File.Delete(path); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* best effort */ }
-    }
-
-    private static bool TryMove(string from, string to)
-    {
-        try
-        {
-            File.Move(from, to, overwrite: false);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
     }
 
     // ================================================================== shared

@@ -735,6 +735,7 @@ public sealed class ExportService(SwSession session)
     public Task<ExportResult> ExportAsync(ExportRequest q, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(q);
+        q = q with { Path = session.Paths.ValidateWritePath(q.Path) };
         var plan = ExportPlan.Parse(q); // argument errors before anything is queued
         var timeout = TimeSpan.FromSeconds(Math.Max(180, session.Options.DefaultTimeout.TotalSeconds));
         return session.RunAsync("model_export", ctx => Export(ctx, q, plan), RunOptions.Read(q.Doc) with { Timeout = timeout }, ct);
@@ -768,95 +769,72 @@ public sealed class ExportService(SwSession session)
             throw new SwException(ErrorCodes.SketchState, $"Sketch '{sketch}' is open in '{ctx.Title(d)}'; export the model with no sketch in edit.",
                 ctx.Documents.Find(d)?.ServerSketch == sketch ? "Finish it with sketch_finish first." : "The user is editing it; ask them to exit the sketch.");
         }
+        string full = ctx.Paths.CheckWrite(file, q.Overwrite);
         ctx.CheckUserCommand();
         double[]? modelMm = ModelSizeMm(ctx, d, kind, f);
-        string full = ctx.Paths.ForWrite(file, q.Overwrite, out string? backup);
         WarnIgnoredOptions(ctx, q, f);
 
-        var dir = System.IO.Path.GetDirectoryName(full)!;
-        var before = DirectoryNames(dir);
-        string? previous = ActualFile(full);
-        string? aside = previous is null ? null : MoveAside(previous);
-        string? written = null;
-        bool keep = false;
+        using var scratch = ctx.Paths.CreateScratch();
+        string staged = System.IO.Path.Combine(scratch.Path, System.IO.Path.GetFileName(full));
         var settings = new List<string>();
         var start = DateTime.UtcNow;
+        int errors = 0, warnings = 0;
+        bool ok;
+        var options = PrefAudit.Take(ctx.App);
         try
         {
-            int errors = 0, warnings = 0;
-            bool ok;
-            var options = PrefAudit.Take(ctx.App);
-            try
-            {
-                using var prefs = ctx.SystemPrefs();
-                if (f.Name == "step") SetStepAp(ctx, prefs, q.StepAp, settings);
-                else if (f.Name == "stl") SetStl(ctx, prefs, q, plan.Quality, settings);
-                ok = Save(ctx, d, full, f, kind, ref errors, ref warnings);
-            }
-            finally
-            {
-                PrefAudit.Check(ctx, options); // after the scope restored its own changes
-            }
-            written = ok ? WaitForFile(full) : ActualFile(full);
-            if (!ok)
-                throw new SwException(ErrorCodes.IoError, $"SOLIDWORKS could not export '{full}' ({DocumentService.SaveErrors(errors)}).", SaveHint(errors, f));
-            if (written is null)
-                throw new SwException(ErrorCodes.VerifyFailed, $"SOLIDWORKS reported success but did not write '{System.IO.Path.GetFileName(full)}'.{Strays(dir, before, start)}",
-                    "Check dialog_list for a message; for assemblies, components may have been written as separate files.");
-
-            var fi = new FileInfo(written);
-            var problems = new List<string>();
-            if (fi.Length == 0) problems.Add("the file is empty");
-            if (fi.LastWriteTimeUtc < start.AddSeconds(-2)) problems.Add($"its time stamp ({fi.LastWriteTimeUtc:u}) is older than this call");
-            var details = problems.Count > 0
-                ? new ExportDetails()
-                : ExportFileCheck.Inspect(f.Name, written, new ExportFileCheck.Expect(
-                    f.Name == "step" ? q.StepAp : null, f.Name == "stl" ? q.StlBinary : null, modelMm), problems);
-            if (problems.Count > 0)
-            {
-                string removed = $"It was removed{(aside is null ? "" : " and the previous file put back")}.";
-                // Live: with option 75 reading 242, SOLIDWORKS 2025 Premium still wrote AP203 (AP242 output can depend on
-                // the license, e.g. SOLIDWORKS MBD). That is a capability limit, not a broken file.
-                if (f.Name == "step" && q.StepAp == 242 && details.StepAp is int got && got != 242)
-                    throw new SwException(ErrorCodes.NotSupported,
-                        $"This SOLIDWORKS wrote STEP AP{got} although AP242 was selected (AP242 output can need an extra license, " +
-                        $"such as SOLIDWORKS MBD). {removed}",
-                        "Use stepAp 214 (AUTOMOTIVE_DESIGN, read by most CAD/CAM software) or 203.");
-                throw new SwException(ErrorCodes.VerifyFailed,
-                    $"The exported '{System.IO.Path.GetFileName(written)}' failed verification: {string.Join("; ", problems)}. {removed}",
-                    f.Name == "stl" ? "Retry with other stl* options, or check the model (model_info)." : "Check the model (model_info), or try another format.");
-            }
-            if (warnings != 0) ctx.Warn($"Export warnings: {DocumentService.SaveWarnings(warnings)}.");
-            details.Checks = [$"new file written by this call ({fi.Length} bytes)", .. details.Checks ?? []];
-            ctx.Paths.RecordWritten(written);
-            keep = true;
-            return new ExportResult
-            {
-                Doc = ctx.Title(d),
-                Path = written,
-                Format = f.Name,
-                SizeBytes = fi.Length,
-                Settings = settings.Count == 0 ? null : settings,
-                Details = details,
-                Replaced = previous is not null ? true : null,
-                BackupPath = backup,
-            };
+            using var prefs = ctx.SystemPrefs();
+            if (f.Name == "step") SetStepAp(ctx, prefs, q.StepAp, settings);
+            else if (f.Name == "stl") SetStl(ctx, prefs, q, plan.Quality, settings);
+            ok = Save(ctx, d, staged, f, kind, ref errors, ref warnings);
         }
         finally
         {
-            if (keep)
-            {
-                if (aside is not null) TryDelete(aside);
-            }
-            else
-            {
-                // Roll back: nothing this call wrote stays, and the file it replaced comes back.
-                var mine = written ?? ActualFile(full);
-                if (mine is not null) TryDelete(mine);
-                if (aside is not null && previous is not null && !TryMove(aside, previous))
-                    ctx.Warn($"The previous file could not be put back; it is at '{aside}'.");
-            }
+            PrefAudit.Check(ctx, options); // after the scope restored its own changes
         }
+        string? written = ok ? WaitForFile(staged) : null;
+        if (!ok)
+            throw new SwException(ErrorCodes.IoError, $"SOLIDWORKS could not export '{full}' ({DocumentService.SaveErrors(errors)}).", SaveHint(errors, f));
+        if (written is null)
+            throw new SwException(ErrorCodes.VerifyFailed, $"SOLIDWORKS reported success but did not write '{System.IO.Path.GetFileName(full)}'.",
+                "Check dialog_list for a message; for assemblies, components may have been written as separate files.");
+
+        var fi = new FileInfo(written);
+        var problems = new List<string>();
+        if (fi.Length == 0) problems.Add("the file is empty");
+        if (fi.LastWriteTimeUtc < start.AddSeconds(-2)) problems.Add($"its time stamp ({fi.LastWriteTimeUtc:u}) is older than this call");
+        var details = problems.Count > 0
+            ? new ExportDetails()
+            : ExportFileCheck.Inspect(f.Name, written, new ExportFileCheck.Expect(
+                f.Name == "step" ? q.StepAp : null, f.Name == "stl" ? q.StlBinary : null, modelMm), problems);
+        if (problems.Count > 0)
+        {
+            // Live: with option 75 reading 242, SOLIDWORKS 2025 Premium still wrote AP203 (AP242 output can depend on
+            // the license, e.g. SOLIDWORKS MBD). That is a capability limit, not a broken file.
+            if (f.Name == "step" && q.StepAp == 242 && details.StepAp is int got && got != 242)
+                throw new SwException(ErrorCodes.NotSupported,
+                    $"This SOLIDWORKS wrote STEP AP{got} although AP242 was selected (AP242 output can need an extra license, " +
+                    $"such as SOLIDWORKS MBD).",
+                    "Use stepAp 214 (AUTOMOTIVE_DESIGN, read by most CAD/CAM software) or 203.");
+            throw new SwException(ErrorCodes.VerifyFailed,
+                $"The exported '{System.IO.Path.GetFileName(written)}' failed verification: {string.Join("; ", problems)}.",
+                f.Name == "stl" ? "Retry with other stl* options, or check the model (model_info)." : "Check the model (model_info), or try another format.");
+        }
+        if (warnings != 0) ctx.Warn($"Export warnings: {DocumentService.SaveWarnings(warnings)}.");
+        details.Checks = [$"new file written by this call ({fi.Length} bytes)", .. details.Checks ?? []];
+        bool replaced = File.Exists(full);
+        string? backup = ctx.Paths.Publish(written, full, q.Overwrite);
+        return new ExportResult
+        {
+            Doc = ctx.Title(d),
+            Path = full,
+            Format = f.Name,
+            SizeBytes = fi.Length,
+            Settings = settings.Count == 0 ? null : settings,
+            Details = details,
+            Replaced = replaced ? true : null,
+            BackupPath = backup,
+        };
     }
 
     /// <summary>The model's extents in mm (for the STL unit check); refuses an export of a model without geometry.</summary>
@@ -1053,7 +1031,7 @@ public sealed class ExportService(SwSession session)
     /// The exported file once it exists and has stopped growing (two equal non-zero sizes 50 ms apart), waiting at most
     /// 3 s: a translator may finish writing just after SaveAs returns. Returns what is there at the deadline.
     /// </summary>
-    private static string? WaitForFile(string full)
+    internal static string? WaitForFile(string full)
     {
         var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(3);
         long last = -1;
@@ -1070,71 +1048,6 @@ public sealed class ExportService(SwSession session)
             if (DateTime.UtcNow >= deadline) return f;
             last = len;
             Thread.Sleep(len > 0 ? 50 : 100);
-        }
-    }
-
-    /// <summary>Moves a file that is about to be replaced out of the way, so the export's own file can be proven new.</summary>
-    private static string MoveAside(string existing)
-    {
-        if ((File.GetAttributes(existing) & FileAttributes.ReadOnly) != 0)
-            throw new SwException(ErrorCodes.IoError, $"'{existing}' is read-only, so it isn't replaced.", "Choose another file name, or ask the user.");
-        string aside = existing + "." + Guid.NewGuid().ToString("N")[..8] + ".swmcp-old";
-        try
-        {
-            File.Move(existing, aside);
-            return aside;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            throw new SwException(ErrorCodes.IoError, $"'{existing}' can't be replaced: {ex.Message}",
-                "It may be open in another program; close it there or choose another file name.");
-        }
-    }
-
-    private static HashSet<string> DirectoryNames(string dir)
-    {
-        try
-        {
-            return Directory.EnumerateFiles(dir).Take(20_000).Select(p => System.IO.Path.GetFileName(p)).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        }
-    }
-
-    /// <summary>Names of files that appeared in <paramref name="dir"/> during the call (e.g. one file per component).</summary>
-    private static string Strays(string dir, HashSet<string> before, DateTime start)
-    {
-        try
-        {
-            var fresh = Directory.EnumerateFiles(dir).Take(20_000)
-                .Where(p => !before.Contains(System.IO.Path.GetFileName(p)) && File.GetLastWriteTimeUtc(p) >= start.AddSeconds(-2))
-                .Select(p => System.IO.Path.GetFileName(p)).Take(6).ToList();
-            return fresh.Count == 0 ? "" : $" New files in the folder: {string.Join(", ", fresh)}.";
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return "";
-        }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try { File.Delete(path); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* best effort */ }
-    }
-
-    private static bool TryMove(string from, string to)
-    {
-        try
-        {
-            File.Move(from, to, overwrite: false);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return false;
         }
     }
 }

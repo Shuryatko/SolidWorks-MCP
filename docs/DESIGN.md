@@ -6,6 +6,9 @@ License: MIT.
 This document is the plan of record. Every tool, convention and quality bar in this repository is defined here.
 When the plan and the code disagree, update one of them in the same change.
 
+The [SEC-001 policy](security/SEC-001-write-roots.md) governs current filesystem access and tool availability.
+Milestone descriptions below record the original tool designs, including tools now disabled at the MCP boundary.
+
 Revision 2 adds the outcome of a review by six critics: agent UX, COM robustness, safety, testing, OSS distribution and
 completeness. It also adds the verified SDK behaviour in [`mcp-sdk-notes.md`](mcp-sdk-notes.md). The main changes:
 - a target-document ownership model;
@@ -309,14 +312,11 @@ call. They come back in `warnings[]`.
 ### 3.11 Files (PathPolicy)
 - Relative paths resolve under `SWMCP_OUTPUT_DIR` (default `%USERPROFILE%\Documents\solidworks-mcp`), never under the
   working directory.
-- Writes are allowed only under the user profile, `%TEMP%`, the output folder and `SWMCP_WRITE_ROOTS`.
-- UNC, device, `\\?\` and ADS paths are rejected; `SWMCP_ALLOW_NETWORK_PATHS=1` allows shares.
-- **Overwrites.**
-  - Writing over an existing file needs `overwrite:true`.
-  - A file this server didn't write in this session is first copied to `backups\<timestamp>\`, and the result reports
-    `backupPath`.
-  - Verification proves that the call wrote the file: the timestamp is fresh, the size is greater than 0, and the
-    header magic and format details match. The result reports the path actually written.
+- Writes are authorized under the output folder and the configured local roots in `SWMCP_WRITE_ROOTS`.
+- UNC, device and ADS destinations are denied. Exactly `1` or lowercase `true` in `SWMCP_ALLOW_NETWORK_PATHS` enables legacy UNC reads.
+- Save As and exports require `overwrite:true` to replace an existing file. In-place saves validate the current native path.
+- Every existing file is backed up before replacement in a unique directory under `SWMCP_DATA_DIR\backups`.
+  Exporters verify their output in application scratch storage before publishing it. See the [SEC-001 write policy](security/SEC-001-write-roots.md).
 
 ### 3.12 Verification (the quality bar)
 - **Tier A** applies to every feature-creating tool, inside the same STA operation.
@@ -360,11 +360,10 @@ call. They come back in `warnings[]`.
 | `SWMCP_TIMEOUT_S` | 50 | Execution time limit per call (long tools use more). |
 | `SWMCP_QUEUE_WAIT_S` | 20 | Wait for a turn before `BUSY`. |
 | `SWMCP_AUTO_LAUNCH` | off | Launch SolidWorks on the first attach if it isn't running. |
-| `SWMCP_VBA` | off | `on` enables `vba_run` / `macro_run`. |
 | `SWMCP_MACRO_DIRS` | any local folder | `;`-separated folders that `macro_run` may load from. |
 | `SWMCP_OUTPUT_DIR` | `Documents\solidworks-mcp` | Base for relative paths. |
-| `SWMCP_WRITE_ROOTS` | profile; temp; output folder | Extra allowed write roots (`;`-separated). |
-| `SWMCP_ALLOW_NETWORK_PATHS` | off | Allow UNC paths. |
+| `SWMCP_WRITE_ROOTS` | empty | Additional absolute local write roots (`;`-separated). |
+| `SWMCP_ALLOW_NETWORK_PATHS` | unset | Exactly `1` or lowercase `true` enables legacy UNC reads. |
 | `SWMCP_DATA_DIR` | `%LOCALAPPDATA%\solidworks-mcp` | Journals, registry, backups, logs. |
 | `SWMCP_TOOLSETS` | all | Comma list of toolsets to expose (e.g. `session,documents,inspect,sketch,features`). |
 | `SWMCP_READ_ONLY` | off | Expose only read-only tools. |

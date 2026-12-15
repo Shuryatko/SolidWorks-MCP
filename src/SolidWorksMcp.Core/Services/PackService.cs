@@ -44,15 +44,25 @@ public sealed class DocPackResult : ToolResult
 /// </summary>
 public sealed class PackService(SwSession session)
 {
+    private const string PartialOutputHint =
+        "Pack and Go may have written some files. Outputs and backups were retained. Inspect them before retrying.";
+
     public Task<DocPackResult> PackAsync(DocPackRequest q, CancellationToken ct = default)
     {
         foreach (var (v, name) in new[] { (q.Prefix, "prefix"), (q.Suffix, "suffix") })
             if (v is { Length: > 0 } && (v.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || v.Length > 40))
                 throw SwException.InvalidArgument($"'{name}' must be a short piece of a file name (got '{v}').");
+        if (q.Folder is not null) CheckFolder(session.Paths.ForDirectory(q.Folder));
         return session.RunAsync("doc_pack", ctx => OnActive(ctx, () => Pack(ctx, q)), RunOptions.Read(q.Doc) with
         {
             Timeout = TimeSpan.FromSeconds(Math.Max(300, session.Options.DefaultTimeout.TotalSeconds)),
         }, ct);
+    }
+
+    private static void CheckFolder(string folder)
+    {
+        if (folder.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            throw SwException.InvalidArgument("'folder': Pack and Go requires a directory name without a .zip extension.");
     }
 
     /// <summary>
@@ -95,7 +105,8 @@ public sealed class PackService(SwSession session)
         if (d.GetSaveFlag())
             ctx.Warn($"'{ctx.Title(d)}' has unsaved changes; Pack and Go copies what is saved (doc_save first to include them).");
         string folderArg = q.Folder ?? $"{Path.GetFileNameWithoutExtension(src)}_pack";
-        string dir = Path.GetDirectoryName(ctx.Paths.ForWrite(Path.Combine(folderArg, "pack.probe"), overwrite: true, out _, "folder"))!;
+        string dir = ctx.Paths.ForDirectory(folderArg);
+        CheckFolder(dir);
 
         // SOLIDWORKS' own order (its "Pack and Go an Assembly" example): the options, the document list, then the folder,
         // flattening and names, and the targets read again before saving.
@@ -103,13 +114,15 @@ public sealed class PackService(SwSession session)
         _ = pg.GetDocumentNamesCount();
         pg.IncludeDrawings = q.IncludeDrawings;
         pg.IncludeSimulationResults = false;
-        pg.GetDocumentNames(out object names);
+        if (!pg.GetDocumentNames(out object names))
+            throw new SwException(ErrorCodes.FeatureFailed, "Pack and Go could not enumerate the source files.");
         pg.GetDocumentSaveToNames(out object _, out object _);
-        if (!pg.SetSaveToName(true, dir)) throw new SwException(ErrorCodes.FeatureFailed, $"Pack and Go refused the folder '{dir}'.");
+        if (!pg.SetSaveToName(true, dir)) throw new SwException(ErrorCodes.FeatureFailed, "Pack and Go refused the selected folder.");
         pg.FlattenToSingleFolder = q.Flatten;
         if (q.Prefix is { Length: > 0 } pre) pg.AddPrefix = pre;
         if (q.Suffix is { Length: > 0 } suf) pg.AddSuffix = suf;
-        pg.GetDocumentSaveToNames(out object targets, out object _);
+        if (!pg.GetDocumentSaveToNames(out object targets, out object _))
+            throw new SwException(ErrorCodes.FeatureFailed, "Pack and Go could not enumerate the output files.");
         var from = ComArgs.Strings(names);
         var to = ComArgs.Strings(targets);
         if (from.Length == 0 || from.Length != to.Length)
@@ -117,6 +130,8 @@ public sealed class PackService(SwSession session)
         // Pack and Go leaves out some references without a word (VERIFIED: files under the Windows temp folder): compare its
         // list with the file's own dependencies before anything is written.
         var listed = new HashSet<string>(from.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
+        if (!listed.Contains(Path.GetFullPath(src)))
+            throw new SwException(ErrorCodes.FeatureFailed, "Pack and Go did not list the selected document.");
         var needed = ComArgs.Strings((object?)ctx.App.GetDocumentDependencies2(src, true, false, false));
         var left = Enumerable.Range(0, needed.Length / 2).Select(i => needed[2 * i + 1]).Where(f => f.Length > 0 && !listed.Contains(Path.GetFullPath(f))).ToList();
         if (left.Count > 0)
@@ -125,23 +140,42 @@ public sealed class PackService(SwSession session)
                 left.Any(f => f.StartsWith(Path.GetTempPath(), StringComparison.OrdinalIgnoreCase))
                     ? "SOLIDWORKS skips files under the Windows temp folder: save the files somewhere else (e.g. Documents\\solidworks-mcp) first."
                     : "Check that they can be found (doc_open the top document), then retry.");
-        // Every target goes through the path policy; one that exists needs overwrite (and is backed up unless this server wrote it).
+        to = ctx.Paths.CheckBatch(to, q.Overwrite, dir, "folder");
+        if (to.Any(listed.Contains))
+            throw SwException.InvalidArgument("'folder': Pack and Go destinations must differ from the source files.");
+        var open = ctx.App.Documents().Select(DocumentRegistry.SafePath).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (to.Any(open.Contains))
+            throw new SwException(ErrorCodes.IoError, "A Pack and Go destination is open in SOLIDWORKS.");
+
+        // All targets have passed preflight. Now prepare directories and any overwrite backups.
         var backups = new string?[to.Length];
         for (int i = 0; i < to.Length; i++)
         {
             ctx.Paths.ForWrite(to[i], q.Overwrite, out var b, "folder");
             backups[i] = b;
         }
-        var status = ComArgs.Ints((object?)d.Extension.SavePackAndGo(pg));
-        if (status.Length == 0 || status.Any(s => s != (int)swPackAndGoSaveStatus_e.swPackAndGoSaveStatus_Succeed))
-            throw new SwException(ErrorCodes.FeatureFailed,
-                $"Pack and Go reported {(status.Length == 0 ? "nothing" : string.Join(", ", status.Distinct().Select(s => Enum.GetName(typeof(swPackAndGoSaveStatus_e), s) ?? s.ToString())))}.");
-        foreach (var t in to) ctx.Paths.RecordWritten(t);
+        // Catch newly occupied destinations that were not backed up during preparation.
+        if (!pg.GetDocumentSaveToNames(out object refreshed, out object _) ||
+            !to.SequenceEqual(ComArgs.Strings(refreshed), StringComparer.OrdinalIgnoreCase))
+            throw new SwException(ErrorCodes.VerifyFailed, "Pack and Go's destination list changed after preflight.");
+        for (int i = 0; i < to.Length; i++)
+            ctx.Paths.CheckWrite(to[i], overwrite: backups[i] is not null, "folder");
 
+        int[] status;
+        try { status = ComArgs.Ints((object?)d.Extension.SavePackAndGo(pg)); }
+        catch (COMException ex) when (!ComArgs.IsDisconnect(ex))
+        {
+            throw new SwException(ErrorCodes.FeatureFailed, "SOLIDWORKS reported an error during Pack and Go.", PartialOutputHint, ex);
+        }
+        if (status.Length != to.Length || status.Any(s => s != (int)swPackAndGoSaveStatus_e.swPackAndGoSaveStatus_Succeed))
+            throw new SwException(ErrorCodes.FeatureFailed,
+                $"Pack and Go returned {status.Length} status codes for {to.Length} targets and did not verify success for every target.",
+                PartialOutputHint);
         var checks = new List<string>();
-        var missing = to.Where(t => !File.Exists(t)).ToList();
-        if (missing.Count > 0)
-            throw new SwException(ErrorCodes.VerifyFailed, $"Pack and Go did not write {string.Join(", ", missing.Take(5).Select(Path.GetFileName))}.");
+        var saved = to.Select(t => new FileInfo(ctx.Paths.CheckWrite(t, overwrite: true, "folder"))).ToArray();
+        int missing = saved.Count(file => !file.Exists || file.Length == 0);
+        if (missing > 0)
+            throw new SwException(ErrorCodes.VerifyFailed, $"Pack and Go did not produce nonempty files for {missing} targets.", PartialOutputHint);
         checks.Add($"{to.Length} file(s) written to {dir}");
         // The copies point at the copies: every reference of a copied assembly or drawing is one of the copies.
         var copies = new HashSet<string>(to.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
@@ -168,7 +202,7 @@ public sealed class PackService(SwSession session)
             Folder = dir,
             Files = from.Select((f, i) => new PackedFile
             {
-                From = f, To = to[i], SizeBytes = new FileInfo(to[i]).Length, BackupPath = backups[i],
+                From = f, To = to[i], SizeBytes = saved[i].Length, BackupPath = backups[i],
             }).ToList(),
             Checks = checks,
         };
