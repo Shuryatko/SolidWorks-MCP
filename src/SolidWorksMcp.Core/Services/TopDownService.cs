@@ -338,7 +338,7 @@ public sealed class TopDownService(SwSession session)
             if (q.Assembly is { } requested)
             {
                 if (string.IsNullOrWhiteSpace(requested)) throw SwException.InvalidArgument("'assembly' is empty.");
-                string a = ctx.Paths.CheckWrite(Path.Combine(folder, requested), overwrite: true, "assembly");
+                string a = ctx.Paths.ValidateWritePath(Path.Combine(folder, requested), "assembly");
                 asmPath = ctx.Paths.ForWrite(a.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) ? a : a + ".sldasm",
                     false, out _, "assembly");
             }
@@ -471,7 +471,7 @@ public sealed class TopDownService(SwSession session)
         string own = DocumentRegistry.SafePath(d);
         if (own.Length == 0 && !q.BreakLink) throw SwException.InvalidArgument("Save the part first (doc_save): the mirrored part refers to its file.", "Or pass breakLink:true.");
         string target = q.NewPath is { } np
-            ? ctx.Paths.CheckWrite(np, overwrite: true, "newPath")
+            ? ctx.Paths.ValidateWritePath(np, "newPath")
             : own.Length > 0
                 ? Path.Combine(Path.GetDirectoryName(own)!, Path.GetFileNameWithoutExtension(own) + "_mirror.sldprt")
                 : throw SwException.InvalidArgument("'newPath' is required for an unsaved part.");

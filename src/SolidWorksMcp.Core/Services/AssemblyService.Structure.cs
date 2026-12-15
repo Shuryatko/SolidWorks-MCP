@@ -60,7 +60,7 @@ public sealed partial class AssemblyService
                 string? path = null;
                 if (q.SaveTo is { } saveTo)
                 {
-                    string requested = ctx.Paths.CheckWrite(saveTo, overwrite: true, "saveTo");
+                    string requested = ctx.Paths.ValidateWritePath(saveTo, "saveTo");
                     path = ctx.Paths.ForWrite(requested.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase) ? requested : requested + ".sldasm",
                         false, out _, "saveTo");
                 }

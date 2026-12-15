@@ -175,7 +175,7 @@ public sealed class DocumentService(SwSession session)
     public Task<DocResult> SaveAsync(string? doc, string mode, string? path, bool overwrite, CancellationToken ct = default)
     {
         string saveMode = mode.Trim().ToLowerInvariant();
-        string? requested = saveMode is "as" or "copy" ? session.Paths.CheckWrite(path ?? "", overwrite: true) : null;
+        string? requested = saveMode is "as" or "copy" ? session.Paths.ValidateWritePath(path ?? "") : null;
         return session.RunAsync("doc_save", ctx =>
         {
             var target = ctx.Doc;

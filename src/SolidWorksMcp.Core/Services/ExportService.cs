@@ -735,7 +735,7 @@ public sealed class ExportService(SwSession session)
     public Task<ExportResult> ExportAsync(ExportRequest q, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(q);
-        session.Paths.CheckWrite(q.Path, overwrite: true);
+        q = q with { Path = session.Paths.ValidateWritePath(q.Path) };
         var plan = ExportPlan.Parse(q); // argument errors before anything is queued
         var timeout = TimeSpan.FromSeconds(Math.Max(180, session.Options.DefaultTimeout.TotalSeconds));
         return session.RunAsync("model_export", ctx => Export(ctx, q, plan), RunOptions.Read(q.Doc) with { Timeout = timeout }, ct);

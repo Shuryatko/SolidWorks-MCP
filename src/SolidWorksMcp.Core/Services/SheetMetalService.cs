@@ -701,7 +701,7 @@ public sealed partial class SheetMetalService(SwSession session)
 
     public Task<FlatExportResult> ExportFlatAsync(string? doc, string? path, bool bendLines, bool overwrite, CancellationToken ct = default)
     {
-        string p = session.Paths.CheckWrite(path ?? "", overwrite: true);
+        string p = session.Paths.ValidateWritePath(path ?? "");
         string ext = System.IO.Path.GetExtension(p).ToLowerInvariant();
         if (ext.Length == 0)
         {

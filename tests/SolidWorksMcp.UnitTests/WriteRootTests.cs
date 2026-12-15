@@ -38,6 +38,81 @@ public sealed class WriteRootTests : IDisposable
     }
 
     [Theory]
+    [InlineData(".sldprt")]
+    [InlineData(".step")]
+    [InlineData(".png")]
+    [InlineData(".dxf")]
+    [InlineData(".sldasm")]
+    public void Existing_stem_directory_leaves_the_suffixed_filename_available(string extension)
+    {
+        var policy = Policy;
+        string directory = Path.Combine(Output, "plate");
+        Directory.CreateDirectory(directory);
+        string kept = Path.Combine(directory, "keep.txt");
+        File.WriteAllText(kept, "original");
+
+        string requested = policy.ValidateWritePath("plate");
+        Assert.Equal(directory, requested);
+        string final = policy.ForWrite(requested + extension, overwrite: false, out var backup);
+
+        Assert.Equal(Path.Combine(Output, "plate" + extension), final);
+        Assert.Null(backup);
+        Assert.False(File.Exists(final));
+        File.WriteAllText(final, "new output");
+        Assert.Equal("original", File.ReadAllText(kept));
+        Assert.Equal("new output", File.ReadAllText(final));
+        Assert.False(Directory.Exists(Data));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Only_the_final_destination_controls_file_and_directory_conflicts(bool directory, bool overwrite)
+    {
+        var policy = Policy;
+        Directory.CreateDirectory(Output);
+        string requestedPath = Path.Combine(Output, "plate");
+        File.WriteAllText(requestedPath, "extensionless file");
+        string final = requestedPath + ".sldprt";
+        if (directory)
+        {
+            Directory.CreateDirectory(final);
+            File.WriteAllText(Path.Combine(final, "keep.txt"), "directory contents");
+        }
+        else File.WriteAllText(final, "existing file");
+        string[] before = Snapshot();
+
+        string requested = policy.ValidateWritePath("plate");
+        var ex = Assert.Throws<SwException>(() => policy.ForWrite(requested + ".sldprt", overwrite, out _));
+
+        Assert.Equal(ErrorCodes.IoError, ex.Code);
+        Assert.Contains(directory ? "must name a file" : "already exists", ex.Message);
+        Assert.Equal(before, Snapshot());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Final_destination_is_reauthorized_even_after_input_validation(bool internalStorage)
+    {
+        var policy = Policy;
+        string prohibited = internalStorage ? Data : Project;
+        Directory.CreateDirectory(prohibited);
+        string existing = Path.Combine(prohibited, "plate.sldprt");
+        File.WriteAllText(existing, "keep");
+        string[] before = Snapshot();
+
+        string allowedInput = policy.ValidateWritePath("plate");
+        Assert.Equal(Path.Combine(Output, "plate"), allowedInput);
+        Assert.Equal(ErrorCodes.InvalidArgument,
+            Assert.Throws<SwException>(() => policy.ValidateWritePath(Path.Combine(prohibited, "plate"))).Code);
+        Assert.Equal(ErrorCodes.InvalidArgument,
+            Assert.Throws<SwException>(() => policy.ForWrite(existing, overwrite: true, out _)).Code);
+        Assert.Equal(before, Snapshot());
+    }
+
+    [Theory]
     [InlineData("")]
     [InlineData("  ")]
     [InlineData(@"..\outside\file.step")]
@@ -57,8 +132,10 @@ public sealed class WriteRootTests : IDisposable
     public void Unsupported_paths_do_not_create_files_or_directories(string path)
     {
         var policy = PathPolicy.FromOptions(Options with { AllowNetworkPaths = true });
-        var ex = Assert.Throws<SwException>(() => policy.ForWrite(path, true, out _));
-        Assert.Equal(ErrorCodes.InvalidArgument, ex.Code);
+        var raw = Assert.Throws<SwException>(() => policy.ValidateWritePath(path));
+        Assert.Equal(ErrorCodes.InvalidArgument, raw.Code);
+        var final = Assert.Throws<SwException>(() => policy.ForWrite(path, true, out _));
+        Assert.Equal(ErrorCodes.InvalidArgument, final.Code);
         Assert.False(Directory.Exists(_root));
     }
 
@@ -267,7 +344,7 @@ public sealed class WriteRootTests : IDisposable
     }
 
     [Fact]
-    public void Backup_failure_refuses_a_move_and_an_in_place_save()
+    public void Backup_failure_refuses_publication_save_as_and_in_place_save()
     {
         var policy = Policy;
         Directory.CreateDirectory(Output);
@@ -277,6 +354,13 @@ public sealed class WriteRootTests : IDisposable
         File.WriteAllText(staged, "new");
         File.WriteAllText(output, "existing");
         File.WriteAllText(Path.Combine(Data, "backups"), "blocks backup directory creation");
+        string[] before = Snapshot();
+
+        string requested = policy.ValidateWritePath("part");
+        var saveAs = Assert.Throws<SwException>(() =>
+            File.WriteAllText(policy.ForWrite(requested + ".sldprt", overwrite: true, out _), "replacement"));
+        Assert.Equal(ErrorCodes.IoError, saveAs.Code);
+        Assert.Contains("backed up", saveAs.Message);
 
         var publish = Assert.Throws<SwException>(() => policy.Publish(staged, output, overwrite: true));
         Assert.Equal(ErrorCodes.IoError, publish.Code);
@@ -287,6 +371,7 @@ public sealed class WriteRootTests : IDisposable
         Assert.False(writerCalled);
         Assert.Equal("existing", File.ReadAllText(output));
         Assert.Equal("new", File.ReadAllText(staged));
+        Assert.Equal(before, Snapshot());
     }
 
     [Fact]
@@ -298,6 +383,11 @@ public sealed class WriteRootTests : IDisposable
         Assert.Equal(ErrorCodes.InvalidArgument, ex.Code);
         Assert.False(Directory.Exists(_root));
     }
+
+    private string[] Snapshot() => Directory.EnumerateFileSystemEntries(_root, "*", SearchOption.AllDirectories)
+        .OrderBy(path => path, StringComparer.Ordinal)
+        .Select(path => Directory.Exists(path) ? path : $"{path}|{File.GetLastWriteTimeUtc(path).Ticks}|{File.ReadAllText(path)}")
+        .ToArray();
 
     public void Dispose()
     {

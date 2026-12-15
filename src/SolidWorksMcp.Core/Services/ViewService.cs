@@ -2,6 +2,7 @@ using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SolidWorksMcp.Core.Com;
 using SolidWorksMcp.Core.Documents;
+using SolidWorksMcp.Core.Files;
 using SolidWorksMcp.Core.Geometry;
 using SolidWorksMcp.Core.Imaging;
 using SolidWorksMcp.Core.Model;
@@ -50,6 +51,13 @@ public sealed class ViewService(SwSession session)
         ["hidden_grayed"] = (int)swViewDisplayMode_e.swViewDisplayMode_HiddenLinesGrayed,
     };
 
+    internal static string CheckScreenshotDestination(PathPolicy paths, string file, bool overwrite)
+    {
+        string requested = paths.ValidateWritePath(file, "file");
+        string destination = requested.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? requested : requested + ".png";
+        return paths.CheckWrite(destination, overwrite, "file");
+    }
+
     public Task<ScreenshotResult> ScreenshotAsync(string? doc, string view, bool zoomToFit, string displayMode, bool hidePlanes,
         bool hideSketches, int maxEdgePx, string? file, bool overwrite, CancellationToken ct = default) =>
         ScreenshotAsync(doc, view, zoomToFit, displayMode, hidePlanes, hideSketches, maxEdgePx, file, overwrite, null, 0, false, ct);
@@ -62,13 +70,7 @@ public sealed class ViewService(SwSession session)
         bool hideSketches, int maxEdgePx, string? file, bool overwrite, EntityRef? section, double sectionOffsetMm, bool sectionReverse,
         CancellationToken ct = default)
     {
-        string? saveTo = null;
-        if (file is not null)
-        {
-            string f = session.Paths.CheckWrite(file, overwrite: true, "file");
-            if (!f.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) f += ".png";
-            saveTo = session.Paths.CheckWrite(f, overwrite, "file");
-        }
+        string? saveTo = file is null ? null : CheckScreenshotDestination(session.Paths, file, overwrite);
         return session.RunAsync("view_screenshot", ctx =>
         {
             string v = (view ?? "iso").Trim().ToLowerInvariant();

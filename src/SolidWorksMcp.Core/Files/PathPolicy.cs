@@ -90,10 +90,13 @@ public sealed class PathPolicy
         return full;
     }
 
-    /// <summary>Validates a file destination without creating any directory or backup.</summary>
+    /// <summary>Authorizes a file path without applying file or directory conflict rules to the final component.</summary>
+    internal string ValidateWritePath(string path, string argName = "path") => Authorize(path, argName, directory: false);
+
+    /// <summary>Validates the final file destination without creating any directory or backup.</summary>
     public string CheckWrite(string path, bool overwrite, string argName = "path")
     {
-        string full = Authorize(path, argName, directory: false);
+        string full = ValidateWritePath(path, argName);
         if (Directory.Exists(full)) throw new SwException(ErrorCodes.IoError, $"'{argName}' must name a file.");
         if (!overwrite && File.Exists(full)) throw ExistingFile(argName);
         return full;

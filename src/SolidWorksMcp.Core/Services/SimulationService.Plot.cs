@@ -77,12 +77,7 @@ public sealed partial class SimulationService
 
     public Task<SimPlotResult> PlotAsync(SimPlotRequest q, CancellationToken ct = default)
     {
-        if (q.File is { } image)
-        {
-            string output = session.Paths.CheckWrite(image, overwrite: true, "file");
-            session.Paths.CheckWrite(output.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? output : output + ".png",
-                q.Overwrite, "file");
-        }
+        if (q.File is { } image) ViewService.CheckScreenshotDestination(session.Paths, image, q.Overwrite);
         if (q.Mode is int m && (m < 1 || m > SimulationMath.MaxModes))
             throw SwException.InvalidArgument($"mode must be between 1 and {SimulationMath.MaxModes} (got {m}).");
         return session.RunAsync("sim_plot", ctx =>
