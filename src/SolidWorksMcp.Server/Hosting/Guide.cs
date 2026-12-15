@@ -109,9 +109,9 @@ public static class Guide
           you edit (doc_activate allowEdit=true, after a backup); foreign = the user's (read-only for this server).
         - Never close, discard or overwrite the user's documents or files unless they asked.
 
-        **Files.** Relative paths go under Documents\solidworks-mcp. Writes are allowed under the user profile, %TEMP% and
-        that folder. An existing file needs overwrite=true; a file this server didn't write is copied to a backup first
-        (backupPath in the result). Exports report the path actually written.
+        **Files.** Relative paths go under SWMCP_OUTPUT_DIR. Writes require that folder or an administrator-configured
+        local root. Replacing a file requires overwrite=true for outputs that accept it. In-place saves validate the
+        current file path. Every replacement requires a backup first (backupPath in the result).
 
         **Results.** Compact JSON: doc, the tool's data, warnings[] (read them) and dialogsHandled[].
         - Feature tools report the feature, verified {volumeDeltaMm3, material, checks}, newFaces (with ids), dimensions
@@ -260,13 +260,12 @@ public static class Guide
         | NOT_OWNED | The document belongs to the user (reading it is fine). | Ask the user; only then doc_activate {doc:"D2", allowEdit:true} (a backup is saved first). Otherwise build your own part with doc_new. |
         | DIRTY | Closing a document with unsaved changes. | doc_close {save:true}, or doc_close {discard:true} for documents you created. |
         | USER_BUSY | The user is in a SOLIDWORKS command. | Ask them to finish or cancel it, then retry. |
-        | DIALOG_BLOCKING | A modal dialog blocks SOLIDWORKS. | dialog_list, tell the user what it says and ask. dialog_respond only for a dialog your own call caused. |
+        | DIALOG_BLOCKING | A modal dialog blocks SOLIDWORKS. | Use dialog_list and ask the user to answer in SOLIDWORKS. |
         | TIMEOUT | The call ran out of time; it may still complete. | sw_status: recentOps shows whether it finished. Don't retry blindly. |
         | BUSY | Another call or server holds SOLIDWORKS. | Wait a few seconds and retry. |
         | NOT_CONNECTED | SOLIDWORKS isn't running or can't be reached. | Ask the user to start it, or sw_connect {launch:true} if they want you to. |
         | IO_ERROR | A file problem, including a refused overwrite. | Choose another path, or pass overwrite:true when replacing is intended. |
-        | NOT_SUPPORTED, ADDIN_UNAVAILABLE, DISABLED | Not available here (version, add-in, SWMCP_TOOLSETS, VBA off). | Tell the user what is missing; don't work around it silently. |
-        | VBA_ERROR | The vba_run code failed. | Read the error text and fix the code. |
+        | NOT_SUPPORTED, ADDIN_UNAVAILABLE, DISABLED | Unavailable due to version, add-in, toolset or write policy. | Report the reason returned by the server. |
         | INTERNAL | Something unexpected. | sw_status, then check the model (model_info, feature_list) before continuing. |
 
         Health checks

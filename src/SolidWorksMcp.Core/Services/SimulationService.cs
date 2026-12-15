@@ -1060,7 +1060,6 @@ public sealed partial class SimulationService(SwSession session)
             throw new SwException(ErrorCodes.IoError, $"The study report was not written to '{dir}' (GenerateReport returned {err}; " +
                 $"the folder holds: {string.Join(", ", new DirectoryInfo(dir).GetFiles("*", SearchOption.AllDirectories).Take(8).Select(f => f.FullName[(dir.Length)..]))}).",
                 "The report needs Microsoft Word; check that the folder is writable.");
-        ctx.Paths.RecordWritten(made.FullName);
         checks.Add($"report written: {made.Name} ({made.Length} bytes)");
         return (made.FullName, made.Length);
     }

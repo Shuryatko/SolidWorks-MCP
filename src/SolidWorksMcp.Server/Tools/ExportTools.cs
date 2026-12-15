@@ -15,8 +15,8 @@ public sealed class ExportTools(SwSession session)
 
     [McpServerTool(Name = "model_export", Title = "Export (STEP, STL, PDF, ...)", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Export, save as STEP/STL/IGES/Parasolid/3MF/PNG/JPG/eDrawings/PDF, and DWG/DXF from drawings; the file extension picks the " +
-                 "format. Relative paths go under Documents\\solidworks-mcp; an existing file needs overwrite=true (backed up first unless this " +
-                 "server wrote it). The export options are set only for this call and restored. Verified from the file itself: written by this " +
+                 "format. Relative paths go under SWMCP_OUTPUT_DIR. An existing file needs overwrite=true and a backup first. " +
+                 "The export options are set only for this call and restored. Verified from the file itself: written by this " +
                  "call, not empty, header and details (STEP schema = AP, STL triangle count and size formula, image size). Returns the path " +
                  "actually written (e.g. .STL in capitals).")]
     public Task<string> ModelExport(
@@ -46,7 +46,7 @@ public sealed class ExportTools(SwSession session)
         IProgress<ProgressNotificationValue> progress,
         [Description("step | iges | parasolid | stl | 3mf | pdf | dxf | bom (default step, pdf, dxf, bom).")] string[]? formats = null,
         [Description("Output folder (relative paths go under Documents\\solidworks-mcp); default <name>_release.")] string? folder = null,
-        [Description("Replace files that exist (backed up unless this server wrote them).")] bool overwrite = false,
+        [Description("Replace files that exist after backing them up.")] bool overwrite = false,
         [Description("STEP application protocol: 203 | 214 | 242.")] int stepAp = 214,
         [Description("Document (handle, title or path); default: the target document.")] string? doc = null,
         CancellationToken cancellationToken = default) =>

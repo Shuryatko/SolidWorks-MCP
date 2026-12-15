@@ -952,9 +952,12 @@ public class BodySheetMetalLiveTests(LiveFixture fx) : LiveTest(fx)
         Assert.Equal([50, 30], r.Dxf!.Size!.OrderByDescending(x => x).Select(x => Math.Round(x, 3)).ToArray());
         Assert.Equal([50, 30], r.FlatSizeMm!);
 
+        byte[] original = await File.ReadAllBytesAsync(r.Path);
         var again = await Sm.ExportFlatAsync(doc, Path.Combine(_dir, "plate_flat.dxf"), false, true);
         Assert.True(again.Replaced);
-        Assert.Null(again.BackupPath); // this server wrote the old file
+        Assert.NotNull(again.BackupPath);
+        try { Assert.Equal(original, await File.ReadAllBytesAsync(again.BackupPath)); }
+        finally { File.Delete(again.BackupPath); }
     }
 
     [Fact]

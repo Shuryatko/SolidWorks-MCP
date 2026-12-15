@@ -56,6 +56,18 @@ public class ContractTests
     public void Server_instructions_fit_the_client_limit() =>
         Assert.InRange(Instructions.Text.Length, 500, 4096);
 
+    [Theory]
+    [InlineData("dialog_respond")]
+    [InlineData("vba_run")]
+    [InlineData("sim_static")]
+    [InlineData("sim_run")]
+    [InlineData("sim_delete")]
+    public void Unbounded_writers_are_disabled_even_with_all_toolsets(string tool)
+    {
+        Assert.False(Toolsets.IsEnabled(tool, null, readOnly: false));
+        Assert.True(Toolsets.IsEnabled("doc_save", null, readOnly: false));
+    }
+
     /// <summary>The SolidWorks interface members Core actually uses (NoPIA embeds exactly those).</summary>
     private static IEnumerable<(Type Type, MethodInfo Member)> EmbeddedInteropMembers() =>
         typeof(SwSession).Assembly.GetTypes()

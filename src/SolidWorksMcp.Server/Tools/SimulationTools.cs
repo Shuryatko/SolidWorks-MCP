@@ -81,7 +81,7 @@ public sealed class SimulationTools(SwSession session)
     }
 
     [McpServerTool(Name = "sim_plot", Title = "Simulation result plot (image)", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("Image of a result plot of a study kept with keepStudy (sim_static / sim_run): von_mises or displacement (static), " +
+    [Description("Image of a result plot from an existing solved study: von_mises or displacement (static), " +
                  "mode (frequency, buckling: pass mode), temperature or heat_flux (thermal); deformed shape by default. Verified: the range " +
                  "the plot shows equals the study's results. Returns the plot's range and the PNG.")]
     public async Task<CallToolResult> SimPlot(

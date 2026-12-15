@@ -47,7 +47,7 @@ public sealed class PathPolicyTests : IDisposable
     }
 
     [Fact]
-    public void Overwrite_needs_consent_and_backs_up_foreign_files()
+    public void Each_overwrite_needs_consent_and_backs_up_the_current_file()
     {
         string file = Path.Combine(_root, "user.step");
         File.WriteAllText(file, "user data");
@@ -58,9 +58,11 @@ public sealed class PathPolicyTests : IDisposable
         Assert.NotNull(backup);
         Assert.Equal("user data", File.ReadAllText(backup!));
 
-        _p.RecordWritten(file);
+        File.WriteAllText(file, "new data");
         _p.ForWrite(file, true, out var second);
-        Assert.Null(second); // our own file: no backup needed
+        Assert.NotEqual(backup, second);
+        Assert.Equal("new data", File.ReadAllText(second!));
+        Assert.Equal("user data", File.ReadAllText(backup!));
     }
 }
 

@@ -57,22 +57,24 @@ public sealed partial class PropertiesService
         return session.RunAsync("material_add", ctx =>
         {
             string folder = CustomMaterialFolder(ctx);
-            string file = System.IO.Path.Combine(folder, db + ".sldmat");
+            if (!System.IO.Path.IsPathFullyQualified(folder))
+                throw SwException.InvalidArgument("'database': the custom material folder must be absolute.");
+            string file = ctx.Paths.CheckWrite(System.IO.Path.Combine(folder, db + ".sldmat"), overwrite: true, "database");
             bool created = !File.Exists(file);
             var doc = created ? MaterialXml.NewLibrary() : MaterialXml.Parse(File.ReadAllText(file));
             if (!created && !MaterialXml.IsOurs(doc))
                 throw new SwException(ErrorCodes.NotOwned, $"'{file}' is a material library this server didn't write, so it is left alone.",
                     $"Pass another database name (or leave it out for '{OwnDatabase}').");
             bool replaced = MaterialXml.Upsert(doc, m, q.Overwrite);
-            string tmp = file + ".tmp";
+            using var scratch = ctx.Paths.CreateScratch();
+            string tmp = System.IO.Path.Combine(scratch.Path, "material.sldmat");
             try
             {
                 File.WriteAllBytes(tmp, MaterialXml.Bytes(doc));
-                File.Move(tmp, file, overwrite: true);
+                ctx.Paths.Publish(tmp, file, overwrite: !created, "database");
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                try { File.Delete(tmp); } catch (Exception e2) when (e2 is IOException or UnauthorizedAccessException) { /* best effort */ }
                 throw new SwException(ErrorCodes.IoError, $"Could not write '{file}': {e.Message}", "Check that the custom material folder can be written.");
             }
 

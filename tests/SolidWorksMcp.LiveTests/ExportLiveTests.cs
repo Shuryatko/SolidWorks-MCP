@@ -241,17 +241,20 @@ public class ExportLiveTests(LiveFixture fx) : LiveTest(fx)
     // ------------------------------------------------------------------ overwrite policy
 
     [Fact]
-    public async Task Existing_files_need_overwrite_and_our_own_files_get_no_backup()
+    public async Task Existing_files_need_overwrite_and_our_own_files_are_backed_up()
     {
         string doc = await BlockAsync("overwrite");
         var first = await Export(doc, "same.step");
         var ex = await Assert.ThrowsAsync<SwException>(() => Export(doc, "same.step"));
         Assert.Equal(ErrorCodes.IoError, ex.Code);
         Assert.Contains("overwrite", ex.Hint);
+        byte[] original = await File.ReadAllBytesAsync(first.Path);
         var second = await Export(doc, "same.step", overwrite: true);
         FreshFile(second);
         Assert.True(second.Replaced);
-        Assert.Null(second.BackupPath);
+        Assert.NotNull(second.BackupPath);
+        _backups.Add(second.BackupPath);
+        Assert.Equal(original, await File.ReadAllBytesAsync(second.BackupPath));
         Assert.Equal(first.Path, second.Path, ignoreCase: true);
     }
 

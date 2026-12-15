@@ -60,8 +60,16 @@ public sealed class ViewService(SwSession session)
     /// </summary>
     public Task<ScreenshotResult> ScreenshotAsync(string? doc, string view, bool zoomToFit, string displayMode, bool hidePlanes,
         bool hideSketches, int maxEdgePx, string? file, bool overwrite, EntityRef? section, double sectionOffsetMm, bool sectionReverse,
-        CancellationToken ct = default) =>
-        session.RunAsync("view_screenshot", ctx =>
+        CancellationToken ct = default)
+    {
+        string? saveTo = null;
+        if (file is not null)
+        {
+            string f = session.Paths.CheckWrite(file, overwrite: true, "file");
+            if (!f.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) f += ".png";
+            saveTo = session.Paths.CheckWrite(f, overwrite, "file");
+        }
+        return session.RunAsync("view_screenshot", ctx =>
         {
             string v = (view ?? "iso").Trim().ToLowerInvariant();
             if (v != "current" && !Views.ContainsKey(v))
@@ -70,12 +78,10 @@ public sealed class ViewService(SwSession session)
             if (mode != "current" && !Modes.ContainsKey(mode))
                 throw SwException.InvalidArgument($"Unknown displayMode '{displayMode}'.", "Use current, shaded_edges, shaded, wireframe, hidden_removed or hidden_grayed.");
             int edge = Math.Clamp(maxEdgePx, 64, 2048);
-            string? saveTo = null, backup = null;
-            if (!string.IsNullOrWhiteSpace(file))
-            {
-                string f = file!.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? file : file + ".png";
-                saveTo = ctx.Paths.ForWrite(f, overwrite, out backup, "file");
-            }
+            string? backup = null;
+            if (saveTo is not null) ctx.Paths.CheckWrite(saveTo, overwrite, "file");
+            using var scratch = ctx.Paths.CreateScratch();
+            string tmp = Path.Combine(scratch.Path, "view.bmp");
 
             var d = ctx.Doc;
             var previous = ctx.ActiveDocOrNull;
@@ -105,7 +111,6 @@ public sealed class ViewService(SwSession session)
             int oldMode = mv.DisplayMode;
             bool planes = d.Extension.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDisplayPlanes, 0);
             bool sketches = d.Extension.GetUserPreferenceToggle((int)swUserPreferenceToggle_e.swDisplaySketches, 0);
-            string tmp = Path.Combine(Path.GetTempPath(), $"swmcp_{Guid.NewGuid():N}.bmp");
             bool suspended = false;
             try
             {
@@ -136,8 +141,9 @@ public sealed class ViewService(SwSession session)
                 var png = Png.FromBmp(File.ReadAllBytes(tmp), edge, out int w, out int h);
                 if (saveTo is not null)
                 {
-                    File.WriteAllBytes(saveTo, png);
-                    ctx.Paths.RecordWritten(saveTo);
+                    string staged = Path.Combine(scratch.Path, "view.png");
+                    File.WriteAllBytes(staged, png);
+                    backup = ctx.Paths.Publish(staged, saveTo, overwrite, "file");
                 }
                 return new ScreenshotResult
                 {
@@ -148,7 +154,6 @@ public sealed class ViewService(SwSession session)
             }
             finally
             {
-                try { File.Delete(tmp); } catch { /* temp */ }
                 try
                 {
                     if (sectioned && !d.ModelViewManager.RemoveSectionView()) ctx.Warn("The section view could not be removed again.");
@@ -172,4 +177,5 @@ public sealed class ViewService(SwSession session)
                 catch (Exception ex) { ctx.Warn($"Could not fully restore the view: {ex.Message}"); }
             }
         }, RunOptions.Read(doc), ct);
+    }
 }

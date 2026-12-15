@@ -27,6 +27,11 @@ public sealed record SwOptions
     public string DataDir { get; init; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "solidworks-mcp");
 
+    public string OutputDir { get; init; } =
+        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "solidworks-mcp");
+    public IReadOnlyList<string> WriteRoots { get; init; } = [];
+    public bool AllowNetworkPaths { get; init; }
+
     public static SwOptions FromEnvironment()
     {
         var o = new SwOptions();
@@ -36,7 +41,12 @@ public sealed record SwOptions
         if (IsOn("SWMCP_VBA")) o = o with { EnableVba = true };
         if (Environment.GetEnvironmentVariable("SWMCP_MACRO_DIRS") is { Length: > 0 } dirs)
             o = o with { MacroDirs = dirs.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) };
-        if (Environment.GetEnvironmentVariable("SWMCP_DATA_DIR") is { Length: > 0 } dir) o = o with { DataDir = dir };
+        if (Environment.GetEnvironmentVariable("SWMCP_DATA_DIR") is { } dir) o = o with { DataDir = dir };
+        if (Environment.GetEnvironmentVariable("SWMCP_OUTPUT_DIR") is { } output) o = o with { OutputDir = output };
+        if (Environment.GetEnvironmentVariable("SWMCP_WRITE_ROOTS") is { Length: > 0 } roots)
+            o = o with { WriteRoots = roots.Split(';', StringSplitOptions.TrimEntries) };
+        if (Environment.GetEnvironmentVariable("SWMCP_ALLOW_NETWORK_PATHS") is "1" or "true")
+            o = o with { AllowNetworkPaths = true };
         return o;
     }
 

@@ -74,6 +74,7 @@ public sealed partial class AssemblyService
             throw SwException.InvalidArgument("'components' is required: the seed components, e.g. [\"bolt-1\"] (asm_component_list).");
         if (q.Components.Count > 50) throw SwException.InvalidArgument($"At most 50 seed components (got {q.Components.Count}).");
         var spec = PatternSpecOf(kind, q);
+        if (q.Folder is not null) session.Paths.ForDirectory(q.Folder);
         return session.RunAsync("asm_pattern", ctx => Pattern(ctx, q, spec), RunOptions.Write(q.Doc) with { Timeout = Long(180) }, ct);
     }
 
@@ -306,8 +307,6 @@ public sealed partial class AssemblyService
             }
 
             if (tried.Count > 1) checks.Add("redone with the direction flipped (SOLIDWORKS ran it the other way first)");
-            if (hand is not null)
-                foreach (var t in hand.Targets) ctx.Paths.RecordWritten(t);
             var counts = MateCounts(d);
             d.GraphicsRedraw2();
             return new AsmPatternResult
@@ -545,6 +544,7 @@ public sealed partial class AssemblyService
             if (dirs.Count != 1) throw SwException.InvalidArgument("The seed parts are in different folders.", "Pass 'folder' for the opposite-hand files.");
             folder = dirs[0];
         }
+        folder = ctx.Paths.ForDirectory(folder);
         var names = new List<string>();
         var targets = new List<string>();
         foreach (var f in seedFiles)
@@ -553,7 +553,7 @@ public sealed partial class AssemblyService
             string target;
             try
             {
-                target = ctx.Paths.ForWrite(System.IO.Path.Combine(folder, name + ".sldprt"), overwrite: false, out _, "folder");
+                target = ctx.Paths.CheckWrite(System.IO.Path.Combine(folder, name + ".sldprt"), overwrite: false, "folder");
             }
             catch (SwException e) when (e.Code == ErrorCodes.IoError)
             {
@@ -566,7 +566,8 @@ public sealed partial class AssemblyService
             names.Add(name);
             targets.Add(target);
         }
-        return new OppositeHandPlan(System.IO.Path.GetDirectoryName(targets[0])!, names, targets);
+        foreach (string target in targets) ctx.Paths.ForWrite(target, overwrite: false, out _, "folder");
+        return new OppositeHandPlan(folder, names, targets);
     }
 
     /// <summary>
@@ -661,10 +662,10 @@ public sealed partial class AssemblyService
             if (!File.Exists(t)) continue;
             try
             {
-                File.Delete(t);
+                File.Delete(ctx.Paths.CheckWrite(t, overwrite: true));
                 gone.Add(System.IO.Path.GetFileName(t));
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or SwException)
             {
                 ctx.Warn($"The new file '{t}' could not be deleted ({e.Message}).");
             }

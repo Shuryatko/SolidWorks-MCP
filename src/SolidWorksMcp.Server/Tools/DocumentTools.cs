@@ -42,8 +42,8 @@ public sealed class DocumentTools(SwSession session)
 
     [McpServerTool(Name = "doc_save", Title = "Save document", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Saves the target document. mode: inPlace (existing file), as (Save As: the document becomes the new file; owned documents " +
-                 "only) or copy (writes a copy, the document is unchanged). Relative paths go under Documents\\solidworks-mcp. Existing files " +
-                 "need overwrite=true (a file this server didn't write is backed up first). Verifies the file was written.")]
+                 "only) or copy (writes a copy, the document is unchanged). Relative paths go under SWMCP_OUTPUT_DIR. Save As and copy " +
+                 "require overwrite=true for existing files. Every replacement requires a backup first. Verifies the file was written.")]
     public async Task<string> DocSave(
         [Description("inPlace | as | copy")] string mode = "inPlace",
         [Description("Target file for as/copy (.sldprt/.sldasm; the extension is added if missing).")] string? path = null,
@@ -55,7 +55,7 @@ public sealed class DocumentTools(SwSession session)
     [McpServerTool(Name = "doc_pack", Title = "Pack and Go", ReadOnly = false, Destructive = true, Idempotent = false, OpenWorld = false)]
     [Description("Pack and Go: copies a saved part, assembly or drawing with every file it references (and the models' drawings) into one " +
                  "folder, optionally renamed with a prefix or suffix, the copies referencing each other. The open document stays as it is. " +
-                 "Verified: every copy written; the copied assemblies and drawings reference the copies only.")]
+                 "Verifies every copy and its references. If SOLIDWORKS writes only some files, outputs and backups are retained.")]
     public Task<string> DocPack(
         IProgress<ProgressNotificationValue> progress,
         [Description("Target folder (relative paths go under Documents\\solidworks-mcp); default <name>_pack.")] string? folder = null,
@@ -63,7 +63,7 @@ public sealed class DocumentTools(SwSession session)
         [Description("Put this after every copied file's name.")] string? suffix = null,
         [Description("Also copy the drawings of the models.")] bool includeDrawings = true,
         [Description("All copies in one folder (else the original folder structure).")] bool flatten = true,
-        [Description("Replace files that exist (backed up unless this server wrote them).")] bool overwrite = false,
+        [Description("Replace files that exist after backing them up.")] bool overwrite = false,
         [Description("Document (handle, title or path); default: the target document.")] string? doc = null,
         CancellationToken cancellationToken = default) =>
         Output.Json(new PackService(session).PackAsync(new DocPackRequest

@@ -57,10 +57,10 @@ public sealed class SwSession : IDisposable
     public SwSession(SwOptions? options = null, ILoggerFactory? loggerFactory = null)
     {
         Options = options ?? SwOptions.FromEnvironment();
+        Paths = PathPolicy.FromOptions(Options);
         _log = loggerFactory?.CreateLogger("SolidWorksMcp.Session") ?? NullLogger.Instance;
         Dispatcher = new StaDispatcher { MaxQueueWait = Options.MaxQueueWait };
-        Journal = new PreferenceJournal(Options.DataDir);
-        Paths = PathPolicy.FromEnvironment(Options.DataDir);
+        Journal = new PreferenceJournal(Paths.DataDir);
         Watchdog = new DialogWatchdog(Dispatcher, () => ProcessId, loggerFactory?.CreateLogger("SolidWorksMcp.Watchdog"));
         // Unexpected modal dialogs (not open before the call, not covered by its rules) end the wait early.
         Dispatcher.BlockingDialogProbe = op =>
@@ -243,7 +243,7 @@ public sealed class SwSession : IDisposable
         try
         {
             using var p = Process.GetProcessById(_pid);
-            Documents.Load(Options.DataDir, _pid, p.StartTime.ToUniversalTime(), app.Documents());
+            Documents.Load(Paths.DataDir, _pid, p.StartTime.ToUniversalTime(), app.Documents());
         }
         catch (Exception ex) { ConnectionDiagnostics.Debug(_log, () => $"stage=registryRestore exceptionHr={ConnectionDiagnostics.HResult(ex.HResult)}"); }
         return app;

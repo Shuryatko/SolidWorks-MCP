@@ -51,16 +51,24 @@ public static class Toolsets
 
     public static bool IsEnabled(string tool, HashSet<string>? sets, bool readOnly)
     {
+        if (WritePolicyRestriction(tool) is not null) return false;
         if (!Catalog.TryGetValue(tool, out var info)) return true;
         if (sets is not null && !sets.Contains(info.Toolset)) return false;
         if (readOnly && !info.ReadOnly) return false;
         return true;
     }
 
+    private static string? WritePolicyRestriction(string tool) => tool switch
+    {
+        "vba_run" or "macro_run" => "arbitrary macros cannot be limited to configured write roots",
+        "sim_static" or "sim_run" or "sim_delete" => "Simulation controls the solver, report and study file destinations",
+        "dialog_respond" => "dialog actions may write to destinations the server cannot validate",
+        _ => null,
+    };
+
     public static McpRequestFilter<ListToolsRequestParams, ListToolsResult> ListFilter(HashSet<string>? sets, bool readOnly) => next => async (ctx, ct) =>
     {
         var result = await next(ctx, ct).ConfigureAwait(false);
-        if (sets is null && !readOnly) return result;
         result.Tools = result.Tools.Where(t => IsEnabled(t.Name, sets, readOnly)).ToList();
         return result;
     };
@@ -72,7 +80,12 @@ public static class Toolsets
             return new CallToolResult
             {
                 IsError = true,
-                Content = [new TextContentBlock { Text = $"{ErrorCodes.Disabled}: '{name}' is not enabled on this server (SWMCP_TOOLSETS / SWMCP_READ_ONLY)." }],
+                Content = [new TextContentBlock
+                {
+                    Text = WritePolicyRestriction(name) is { } reason
+                        ? $"{ErrorCodes.Disabled}: '{name}' is unavailable because {reason}."
+                        : $"{ErrorCodes.Disabled}: '{name}' is not enabled on this server (SWMCP_TOOLSETS / SWMCP_READ_ONLY)."
+                }],
             };
         return await next(ctx, ct).ConfigureAwait(false);
     };

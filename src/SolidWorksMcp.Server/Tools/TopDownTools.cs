@@ -18,7 +18,7 @@ public sealed class TopDownTools(SwSession session)
     [Description("A new part in the assembly. Without face: an empty part file fixed at the assembly origin, open as the target " +
                  "document, so the part tools model it in assembly coordinates (doc_rebuild the assembly after). With face and depthMm: " +
                  "in context, the face's outline (holes too) extruded away from it (reverse: into it); it follows the face when that " +
-                 "part changes. Verified: volume = face area × depth; lists the references.")]
+                 "part changes. Requires SOLIDWORKS 'Save new components to external files'. Verified: volume = face area × depth; lists the references.")]
     public Task<string> AsmPartNew(
         IProgress<ProgressNotificationValue> progress,
         [Description("File name of the new part.")] string name,

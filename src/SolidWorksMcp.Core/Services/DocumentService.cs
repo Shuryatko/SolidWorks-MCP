@@ -149,7 +149,7 @@ public sealed class DocumentService(SwSession session)
         }, null, ct);
 
     /// <summary>Saves a copy of a user document before the server is allowed to edit it.</summary>
-    private static string? Backup(SwContext ctx, IModelDoc2 doc)
+    private static string Backup(SwContext ctx, IModelDoc2 doc)
     {
         string ext = doc.GetType() switch
         {
@@ -157,18 +157,12 @@ public sealed class DocumentService(SwSession session)
             (int)swDocumentTypes_e.swDocASSEMBLY => ".sldasm",
             _ => ".slddrw",
         };
-        string dir = Path.Combine(ctx.Paths.BackupDir, DateTime.Now.ToString("yyyyMMdd-HHmmss"));
-        Directory.CreateDirectory(dir);
-        string name = Path.GetFileNameWithoutExtension(DocumentRegistry.SafePath(doc) is { Length: > 0 } p ? p : ctx.Title(doc));
-        string file = Path.Combine(dir, name + ext);
+        string file = ctx.Paths.NewBackup(ext);
         int e = 0, w = 0;
         bool ok = doc.Extension.SaveAs3(file, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
             (int)(swSaveAsOptions_e.swSaveAsOptions_Silent | swSaveAsOptions_e.swSaveAsOptions_Copy), null, null, ref e, ref w);
-        if (!ok || !File.Exists(file))
-        {
-            ctx.Warn($"Could not save a backup copy before adopting '{ctx.Title(doc)}' (error {e}).");
-            return null;
-        }
+        if (!ok || e != 0 || !File.Exists(file) || new FileInfo(file).Length == 0)
+            throw new SwException(ErrorCodes.IoError, $"The document backup failed ({SaveErrors(e)}).");
         return file;
     }
 
@@ -178,15 +172,18 @@ public sealed class DocumentService(SwSession session)
     /// mode "inPlace" (default; file must exist), "as" (Save As: the document is renamed — owned documents only), or
     /// "copy" (writes a copy; the document is unchanged).
     /// </summary>
-    public Task<DocResult> SaveAsync(string? doc, string mode, string? path, bool overwrite, CancellationToken ct = default) =>
-        session.RunAsync("doc_save", ctx =>
+    public Task<DocResult> SaveAsync(string? doc, string mode, string? path, bool overwrite, CancellationToken ct = default)
+    {
+        string saveMode = mode.Trim().ToLowerInvariant();
+        string? requested = saveMode is "as" or "copy" ? session.Paths.CheckWrite(path ?? "", overwrite: true) : null;
+        return session.RunAsync("doc_save", ctx =>
         {
             var target = ctx.Doc;
             var entry = ctx.DocEntry;
             int errors = 0, warnings = 0;
             string saved;
             string? backup = null;
-            switch (mode.Trim().ToLowerInvariant())
+            switch (saveMode)
             {
                 case "inplace" or "in_place" or "":
                     if (!string.IsNullOrWhiteSpace(path))
@@ -195,17 +192,19 @@ public sealed class DocumentService(SwSession session)
                     if (saved.Length == 0)
                         throw SwException.InvalidArgument($"'{ctx.Title(target)}' has never been saved, so it has no file yet.",
                             "Use mode 'as' with a path (e.g. bracket.sldprt, saved under the output folder).");
-                    CheckVersionUpgrade(ctx, saved);
-                    if (!target.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings) || errors != 0)
-                        throw new SwException(ErrorCodes.IoError, $"Save failed ({SaveErrors(errors)}).", "Check that the file isn't read-only or open elsewhere.");
+                    backup = ctx.Paths.WriteExisting(saved, () =>
+                    {
+                        CheckVersionUpgrade(ctx, saved);
+                        if (!target.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref errors, ref warnings) || errors != 0)
+                            throw new SwException(ErrorCodes.IoError, $"Save failed ({SaveErrors(errors)}).", "Check that the file isn't read-only or open elsewhere.");
+                    });
                     break;
                 case "as" or "copy":
-                    bool copy = mode.Trim().Equals("copy", StringComparison.OrdinalIgnoreCase);
-                    if (string.IsNullOrWhiteSpace(path)) throw SwException.InvalidArgument($"mode '{mode}' needs a path.");
+                    bool copy = saveMode == "copy";
                     if (!copy && entry.Class != DocClass.Owned)
                         throw new SwException(ErrorCodes.NotOwned, $"Save As would rename the user's document '{entry.Title}'.",
                             "Use mode 'copy' instead (the user's document stays as it is).");
-                    saved = ctx.Paths.ForWrite(WithNativeExtension(path!, target.GetType()), overwrite, out backup);
+                    saved = ctx.Paths.ForWrite(WithNativeExtension(requested!, target.GetType()), overwrite, out backup);
                     int options = (int)swSaveAsOptions_e.swSaveAsOptions_Silent | (copy ? (int)swSaveAsOptions_e.swSaveAsOptions_Copy : 0);
                     var before = File.Exists(saved) ? File.GetLastWriteTimeUtc(saved) : DateTime.MinValue;
                     bool ok = target.Extension.SaveAs3(saved, (int)swSaveAsVersion_e.swSaveAsCurrentVersion, options, null, null, ref errors, ref warnings);
@@ -213,7 +212,6 @@ public sealed class DocumentService(SwSession session)
                         throw new SwException(ErrorCodes.IoError, $"Save As '{saved}' failed ({SaveErrors(errors)}).");
                     if (File.GetLastWriteTimeUtc(saved) <= before)
                         throw new SwException(ErrorCodes.VerifyFailed, $"SOLIDWORKS reported success but did not rewrite '{saved}'.");
-                    ctx.Paths.RecordWritten(saved);
                     if (!copy) entry.Path = saved;
                     break;
                 default:
@@ -232,6 +230,7 @@ public sealed class DocumentService(SwSession session)
                 BackupPath = backup,
             };
         }, RunOptions.Write(doc), ct);
+    }
 
     /// <summary>Refuses an in-place save that would silently upgrade a file written by an older SOLIDWORKS.</summary>
     private static void CheckVersionUpgrade(SwContext ctx, string path)
@@ -270,21 +269,24 @@ public sealed class DocumentService(SwSession session)
             if (dirty && discard && entry.Class != DocClass.Owned)
                 throw new SwException(ErrorCodes.NotOwned, $"'{info.Title}' belongs to the user; the server never discards its changes.",
                     "Pass save=true, or ask the user.");
-            if (save && dirty)
-            {
-                if (string.IsNullOrEmpty(info.Path))
-                    throw SwException.InvalidArgument($"'{info.Title}' has no file yet.", "Save it first with doc_save mode 'as'.");
-                int e = 0, w = 0;
-                if (!target.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref e, ref w) || e != 0)
-                    throw new SwException(ErrorCodes.IoError, $"Saving before close failed ({SaveErrors(e)}).");
-            }
-
             // Close by identity: CloseDoc takes a title, so make sure that title names exactly this document.
             var open = ctx.App.Documents();
             string title = ctx.Title(target);
             if (open.Count(d => string.Equals(ctx.Title(d), title, StringComparison.OrdinalIgnoreCase)) != 1)
                 throw new SwException(ErrorCodes.EntityAmbiguous, $"Several open documents are titled '{title}', so closing by title is unsafe.",
                     "Ask the user to close it.");
+            string? backup = null;
+            if (save && dirty)
+            {
+                if (string.IsNullOrEmpty(info.Path))
+                    throw SwException.InvalidArgument($"'{info.Title}' has no file yet.", "Save it first with doc_save mode 'as'.");
+                backup = ctx.Paths.WriteExisting(info.Path, () =>
+                {
+                    int e = 0, w = 0;
+                    if (!target.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, ref e, ref w) || e != 0)
+                        throw new SwException(ErrorCodes.IoError, $"Saving before close failed ({SaveErrors(e)}).");
+                });
+            }
             var others = open.Where(d => !ReferenceEquals(d, target)).ToList();
             ctx.App.CloseDoc(title);
             var after = ctx.App.Documents();
@@ -302,9 +304,10 @@ public sealed class DocumentService(SwSession session)
                 Document = info,
                 Message = $"Closed '{title}'.",
                 DiscardedChanges = dirty && !save ? true : null,
+                BackupPath = backup,
                 NowActive = now is null ? null : ctx.Title(now),
             };
-        }, RunOptions.Read(doc) with { DialogRules = [save ? DialogRules.SimulationSaveYes : DialogRules.SimulationSaveNo] }, ct);
+        }, RunOptions.Read(doc) with { DialogRules = save ? [] : [DialogRules.SimulationSaveNo] }, ct);
 
     // ------------------------------------------------------------------ helpers
 
